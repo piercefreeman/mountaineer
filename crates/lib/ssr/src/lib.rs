@@ -10,6 +10,12 @@ use log::debug;
 use std::cell::RefCell;
 use std::time::Duration;
 
+// V8's ETW tracing and ICU's time zone detection call into advapi32, which the
+// prebuilt V8 archive doesn't link on its own.
+#[cfg(windows)]
+#[link(name = "advapi32")]
+extern "system" {}
+
 pub use error::Error;
 pub use renderer::Runtime;
 

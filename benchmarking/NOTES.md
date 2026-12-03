@@ -60,3 +60,11 @@ many uvicorn workers per machine.
   compile a page from scratch the first time it renders it (~3ms once per page per thread).
 - A per-isolate heap limit could trim memory, but V8 aborts the process when a render
   exceeds it, so it needs a near-heap-limit callback first.
+
+## V8 platform
+
+We initialize V8 with `new_unprotected_default_platform`. The default platform guards JIT
+memory with memory protection keys (PKU), which only grants access to the thread that
+initialized V8 and threads it spawns afterwards. SSR threads come from Python's thread
+pool, so on CPUs with PKU (recent Intel Xeons, such as some GitHub Actions runners) every
+render on another thread segfaulted.

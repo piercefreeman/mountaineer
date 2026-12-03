@@ -47,7 +47,13 @@ pub(crate) fn initialize() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         v8::icu::set_common_data_73(deno_core_icudata::ICU_DATA).unwrap();
-        let platform = v8::new_default_platform(0, false).make_shared();
+        // The default platform protects V8's JIT memory with memory protection
+        // keys (PKU). Only the thread that initializes V8, and threads it spawns
+        // afterwards, get access to that memory, so rendering on any other
+        // thread segfaults on CPUs with PKU. Our render threads are created by
+        // Python's thread pool (or the test harness) independently of whichever
+        // thread happens to initialize V8 first, so use the unprotected platform.
+        let platform = v8::new_unprotected_default_platform(0, false).make_shared();
         v8::V8::initialize_platform(platform);
         v8::V8::initialize();
     });
@@ -100,10 +106,13 @@ impl Runtime {
         data_json: Option<&str>,
         hard_timeout: Option<Duration>,
     ) -> Result<String> {
-        let deadline =
-            hard_timeout.map(|timeout| Deadline::arm(self.isolate.thread_safe_handle(), timeout));
+        // Clear any termination left behind by a render that unwound before it
+        // could clean up after itself.
+        self.isolate.cancel_terminate_execution();
 
-        let result = self.render_in_new_context(prelude, source, data_json);
+        let mut deadline = None;
+        let result =
+            self.render_in_new_context(prelude, source, data_json, hard_timeout, &mut deadline);
 
         // Once disarmed the watchdog can no longer terminate this isolate, so a
         // termination it already requested can be cleared for the next render.
@@ -121,6 +130,8 @@ impl Runtime {
         prelude: &str,
         source: &str,
         data_json: Option<&str>,
+        hard_timeout: Option<Duration>,
+        deadline: &mut Option<Deadline>,
     ) -> Result<String> {
         let scope = &mut v8::HandleScope::new(&mut self.isolate);
         let mut context = v8::Context::new(scope, Default::default());
@@ -129,6 +140,12 @@ impl Runtime {
 
         let try_catch = &mut v8::TryCatch::new(scope);
         Self::set_server_data(try_catch, data_json)?;
+
+        // Only page code can run away, so the deadline covers just the part of
+        // the render that executes it. Setting up the context never runs user
+        // code, and V8 isn't built to be terminated in the middle of that.
+        *deadline =
+            hard_timeout.map(|timeout| Deadline::arm(try_catch.thread_safe_handle(), timeout));
 
         if !prelude.is_empty() {
             Self::run_script(try_catch, prelude, "Prelude")?;
@@ -333,6 +350,9 @@ impl Runtime {
         try_catch: &mut v8::TryCatch<v8::HandleScope>,
         user_msg: &str,
     ) -> String {
+        if try_catch.has_terminated() {
+            return format!("{user_msg}: execution was terminated");
+        }
         if let Some(exception) = try_catch.exception() {
             let exceptions = try_catch.stack_trace();
             let mut scope = v8::EscapableHandleScope::new(try_catch);
