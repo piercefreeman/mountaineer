@@ -20,8 +20,8 @@ Revisit only with an explicit opt-in for pages known to be stateless, not as a d
 ## Measurements (Dec 2026, Apple Silicon, 10 cores)
 
 `./benchmarking/load_test.sh <workers> <requests> <concurrency...>` against the
-`ci_webapp` fixture in production mode. `/complex/{id}/` returns a fresh uuid on every
-render, so every request misses the render cache; `/detail/{id}/` always hits it.
+`ci_webapp` fixture in production mode. Every request to `/complex/{id}/` runs a full
+server render.
 
 V8 cost of one render of the complex page:
 
@@ -31,15 +31,21 @@ V8 cost of one render of the complex page:
 | Fresh context on a reused isolate (current) | ~0.7ms |
 | Reused, already-evaluated context (rejected) | ~0.05ms |
 
-Requests per second, cache misses (measured with 4 render threads per process, the
-default at the time):
+Requests per second at concurrency 32. Ranges span repeated runs on a laptop, which is
+noisy at 4 workers:
 
-| Setup | Original | Fresh context (current) | Reused context (rejected) |
+| Setup | Original | Current (1 render thread) | 4 render threads |
 | --- | --- | --- | --- |
-| 1 worker, concurrency 32 | 89 | 2,711 | 2,797 |
-| 4 workers, concurrency 64 | — | 3,978 | 8,991 |
+| 1 worker | 89 | 1,080–1,160 | ~2,100–2,250 |
+| 4 workers | — | 1,900–2,700 | ~2,900 |
 
-Requests per second, cache hits: 348 → 5,478 (1 worker, concurrency 32).
+The rejected warm-context approach reached 2,797 req/s on 1 worker and 8,991 on 4 workers
+(concurrency 64), both with 4 render threads per process.
+
+There is no render cache. It used to cache HTML keyed by bundle and render data, which
+only helps when identical data repeats, cost up to 128 × 5MB per process, and froze
+renders that read the clock or random numbers. With a render at ~0.7ms of V8 time,
+pages that do repeat identical data are better cached by HTTP caching or a CDN.
 
 The original engine held the GIL and rendered on the event loop thread, so throughput
 didn't improve with concurrency and a slow render stalled every other request in the

@@ -625,7 +625,7 @@ class AppController:
     ) -> tuple[str, str]:
         """
         Builds the page header and serializes the render data once, so the same JSON
-        feeds the SSR render, the render cache key, and the client hydration payload.
+        feeds the SSR render and the client hydration payload.
 
         """
         metadata: Metadata | None

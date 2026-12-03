@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from mountaineer.cache import AsyncLoopObjectCache, RenderCache, extended_lru_cache
+from mountaineer.cache import AsyncLoopObjectCache, extended_lru_cache
 
 #
 # LRU Cache
@@ -160,34 +160,3 @@ def test_cleanup_on_loop_gc():
     assert len(cache2.loop_caches) == 0
     assert len(cache2.loop_locks) == 0
     assert len(cache2.event_loop_refs) == 0
-
-
-def test_render_cache_evicts_least_recently_used():
-    cache = RenderCache(maxsize=2, max_item_bytes=1024)
-    cache.put(("bundle", "a"), "A")
-    cache.put(("bundle", "b"), "B")
-
-    # Reading "a" makes "b" the least recently used entry.
-    assert cache.get(("bundle", "a")) == "A"
-    cache.put(("bundle", "c"), "C")
-
-    assert cache.get(("bundle", "b")) is None
-    assert cache.get(("bundle", "a")) == "A"
-    assert cache.get(("bundle", "c")) == "C"
-
-
-def test_render_cache_skips_oversized_items():
-    cache = RenderCache(maxsize=2, max_item_bytes=4)
-    cache.put(("bundle", "small"), "1234")
-    cache.put(("bundle", "large"), "12345")
-
-    assert cache.get(("bundle", "small")) == "1234"
-    assert cache.get(("bundle", "large")) is None
-
-
-def test_render_cache_clear():
-    cache = RenderCache(maxsize=2, max_item_bytes=1024)
-    cache.put(("bundle", "a"), "A")
-    cache.clear()
-
-    assert cache.get(("bundle", "a")) is None

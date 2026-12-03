@@ -5,7 +5,6 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from hashlib import sha256
 from json import dumps as json_dumps
-from threading import Lock
 from typing import Any, Callable, Generic, TypeVar
 
 from pydantic import BaseModel
@@ -39,44 +38,6 @@ class LRUCache:
 
     def clear(self):
         self.cache.clear()
-
-
-class RenderCache:
-    """
-    LRU cache of rendered HTML keyed by (bundle, SERVER_DATA json).
-
-    The bundle string is part of the key directly. Python caches a str's hash on
-    the object and compares identical objects by identity, so lookups for the
-    long-lived bundle strings held by each controller stay O(len(data_json)).
-    Shared across render threads, so mutations happen under a lock.
-
-    """
-
-    def __init__(self, maxsize: int, max_item_bytes: int):
-        self.maxsize = maxsize
-        self.max_item_bytes = max_item_bytes
-        self.entries: OrderedDict[tuple[str, str], str] = OrderedDict()
-        self.lock = Lock()
-
-    def get(self, key: tuple[str, str]) -> str | None:
-        with self.lock:
-            value = self.entries.get(key)
-            if value is not None:
-                self.entries.move_to_end(key)
-            return value
-
-    def put(self, key: tuple[str, str], value: str):
-        if len(value) > self.max_item_bytes:
-            return
-        with self.lock:
-            self.entries[key] = value
-            self.entries.move_to_end(key)
-            while len(self.entries) > self.maxsize:
-                self.entries.popitem(last=False)
-
-    def clear(self):
-        with self.lock:
-            self.entries.clear()
 
 
 def serialize_args(args, kwargs):

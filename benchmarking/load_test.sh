@@ -4,9 +4,8 @@
 #
 #   ./benchmarking/load_test.sh [workers] [requests] [concurrency...]
 #
-# /complex/{id}/ returns a fresh uuid4 on every render, so every request is an
-# SSR cache miss. /detail/{id}/ returns identical render data each time, so it
-# exercises the render cache hit path.
+# Every request to /complex/{id}/ runs a full server render of the page.
+# Set MOUNTAINEER_SSR_THREADS to change the render threads per worker.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -50,8 +49,5 @@ run() {
 
 echo "workers=$WORKERS requests=$REQUESTS"
 for c in "${CONCURRENCY[@]}"; do
-  run miss "http://127.0.0.1:$PORT/complex/00000000-0000-0000-0000-000000000000/" "$c"
-done
-for c in "${CONCURRENCY[@]}"; do
-  run hit "http://127.0.0.1:$PORT/detail/00000000-0000-0000-0000-000000000000/" "$c"
+  run render "http://127.0.0.1:$PORT/complex/00000000-0000-0000-0000-000000000000/" "$c"
 done

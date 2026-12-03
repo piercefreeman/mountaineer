@@ -11,7 +11,6 @@ from threading import Lock
 from typing import Any, cast
 
 from mountaineer import mountaineer as mountaineer_rs  # type: ignore
-from mountaineer.cache import RenderCache
 from mountaineer.logging import debug_artifacts_enabled, debug_log_artifact
 from mountaineer.source_maps import SourceMapParser
 from mountaineer.static import get_static_path
@@ -188,8 +187,6 @@ def fix_exception_lines(*, exception: str, injected_script: str):
     return exception
 
 
-RENDER_CACHE = RenderCache(maxsize=128, max_item_bytes=5 * 1024 * 1024)
-
 _SSR_EXECUTOR: ThreadPoolExecutor | None = None
 _SSR_EXECUTOR_LOCK = Lock()
 
@@ -249,8 +246,7 @@ async def render_ssr_async(
 
     Each render thread reuses one V8 isolate, whose compilation cache makes
     re-running an already-seen bundle cheap, while every render still gets a fresh
-    JavaScript context so no global state carries over between requests. Rendered
-    HTML for the same bundle and data is cached for a limited number of calls.
+    JavaScript context so no global state carries over between requests.
 
     :param script: The raw code of the javascript bundle to execute. Should be pre-compiled into an
         SSR compatible package with a single entrypoint.
@@ -263,13 +259,15 @@ async def render_ssr_async(
     :raises V8RuntimeError: If the V8 runtime throws an exception during the render
 
     """
-    data_json = _serialize_render_data(render_data)
-    # Cache hits return right away, without a hop to the render thread
-    if (cached := RENDER_CACHE.get((script, data_json))) is not None:
-        return cached
     return await get_running_loop().run_in_executor(
         _get_executor(),
-        partial(render_ssr_blocking, script, data_json, hard_timeout, sourcemap),
+        partial(
+            render_ssr_blocking,
+            script,
+            _serialize_render_data(render_data),
+            hard_timeout,
+            sourcemap,
+        ),
     )
 
 
@@ -284,6 +282,8 @@ def render_ssr(
     Deprecated: use `render_ssr_async`, which renders off the event loop.
 
     Renders on the calling thread, blocking it until the render finishes.
+    `use_cache` is accepted for compatibility and has no effect: rendered HTML is
+    no longer cached.
 
     """
     warnings.warn(
@@ -297,7 +297,6 @@ def render_ssr(
         _serialize_render_data(render_data),
         hard_timeout,
         sourcemap,
-        use_cache=use_cache,
     )
 
 
@@ -310,29 +309,12 @@ def render_ssr_blocking(
     data_json: str,
     hard_timeout: int | float | None = None,
     sourcemap: str | None = None,
-    use_cache: bool = True,
 ) -> str:
     """
-    Renders on the calling thread, checking and filling the render cache. Internal:
-    the async path runs this on the render thread.
+    Renders on the calling thread. Internal: the async path runs this on the
+    render thread.
 
     """
-    key = (script, data_json)
-    if use_cache and (cached := RENDER_CACHE.get(key)) is not None:
-        return cached
-
-    result = _render_uncached(script, data_json, hard_timeout, sourcemap)
-    if use_cache:
-        RENDER_CACHE.put(key, result)
-    return result
-
-
-def _render_uncached(
-    script: str,
-    data_json: str,
-    hard_timeout: int | float | None,
-    sourcemap: str | None,
-) -> str:
     polyfill_script = _polyfill_script()
 
     if debug_artifacts_enabled():
