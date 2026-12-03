@@ -1,11 +1,17 @@
 import logging
+import os
+from asyncio import get_running_loop
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from json import dumps as json_dumps
+from os import cpu_count as os_cpu_count, environ
 from re import finditer as re_finditer
+from threading import Lock
 from typing import Any, cast
 
 from mountaineer import mountaineer as mountaineer_rs  # type: ignore
-from mountaineer.cache import extended_lru_cache
-from mountaineer.logging import debug_log_artifact
+from mountaineer.logging import debug_artifacts_enabled, debug_log_artifact
 from mountaineer.source_maps import SourceMapParser
 from mountaineer.static import get_static_path
 
@@ -181,51 +187,187 @@ def fix_exception_lines(*, exception: str, injected_script: str):
     return exception
 
 
-@extended_lru_cache(maxsize=128, max_size_mb=5)
+class _RenderCache:
+    """
+    LRU cache of rendered HTML keyed by (bundle, SERVER_DATA json).
+
+    The bundle string is part of the key directly. Python caches a str's hash on
+    the object and compares identical objects by identity, so lookups for the
+    long-lived bundle strings held by each controller stay O(len(data_json)).
+    Shared across render threads, so mutations happen under a lock.
+
+    """
+
+    def __init__(self, maxsize: int, max_item_bytes: int):
+        self.maxsize = maxsize
+        self.max_item_bytes = max_item_bytes
+        self.entries: OrderedDict[tuple[str, str], str] = OrderedDict()
+        self.lock = Lock()
+
+    def get(self, key: tuple[str, str]) -> str | None:
+        with self.lock:
+            value = self.entries.get(key)
+            if value is not None:
+                self.entries.move_to_end(key)
+            return value
+
+    def put(self, key: tuple[str, str], value: str):
+        if len(value) > self.max_item_bytes:
+            return
+        with self.lock:
+            self.entries[key] = value
+            self.entries.move_to_end(key)
+            while len(self.entries) > self.maxsize:
+                self.entries.popitem(last=False)
+
+    def clear(self):
+        with self.lock:
+            self.entries.clear()
+
+
+RENDER_CACHE = _RenderCache(maxsize=128, max_item_bytes=5 * 1024 * 1024)
+
+_SSR_EXECUTOR: ThreadPoolExecutor | None = None
+_SSR_EXECUTOR_LOCK = Lock()
+
+
+def ssr_thread_count() -> int:
+    """
+    Number of threads that render SSR in parallel within one process. Each thread
+    owns a long-lived V8 isolate (with its compilation cache), so memory scales
+    with this value. Override with MOUNTAINEER_SSR_THREADS.
+
+    """
+    configured = environ.get("MOUNTAINEER_SSR_THREADS")
+    if configured:
+        return max(1, int(configured))
+    return min(4, os_cpu_count() or 1)
+
+
+def _get_executor() -> ThreadPoolExecutor:
+    global _SSR_EXECUTOR
+    if _SSR_EXECUTOR is None:
+        with _SSR_EXECUTOR_LOCK:
+            if _SSR_EXECUTOR is None:
+                _SSR_EXECUTOR = ThreadPoolExecutor(
+                    max_workers=ssr_thread_count(),
+                    thread_name_prefix="mountaineer-ssr",
+                )
+    return _SSR_EXECUTOR
+
+
+def _reset_executor_after_fork():
+    # Worker threads (and their isolates) don't survive a fork
+    global _SSR_EXECUTOR
+    _SSR_EXECUTOR = None
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_executor_after_fork)
+
+
+@cache
+def _polyfill_script() -> str:
+    return get_static_path("ssr_polyfills.js").read_text()
+
+
 def render_ssr(
     script: str,
-    render_data: dict[str, Any],
+    render_data: dict[str, Any] | str,
     hard_timeout: int | float | None = None,
     sourcemap: str | None = None,
+    use_cache: bool = True,
 ) -> str:
     """
     Render the React component in the provided SSR javascript bundle. This file will
     be directly executed within the V8 runtime.
 
-    To speed up requests for the same exact content (ie. same react and same data)
-    we cache the result of the render_ssr_rust call by default for a limited amount of
-    previous calls. We limit the overall size of this cache to 5MB.
+    Each thread reuses one V8 isolate, whose compilation cache makes re-running an
+    already-seen bundle cheap, while every render still gets a fresh JavaScript context
+    so no global state carries over between requests. To speed up
+    requests for the same exact content (ie. same react and same data) we also cache
+    the rendered HTML for a limited number of previous calls.
 
     :param script: The raw code of the javascript bundle to execute. Should be pre-compiled into an
         SSR compatible package with a single entrypoint.
-    :param render_data: The data to inject into the SSR javascript bundle
+    :param render_data: The data to inject into the SSR javascript bundle, either as a
+        JSON-serializable dict or as an already-serialized JSON string
     :param hard_timeout: The maximum time to allow the render to take in seconds. If the render takes
-        longer than this time, our thread supervisor will kick in and terminate the rust worker.
+        longer than this time, V8 will terminate the render.
 
     :raises TimeoutError: If the render takes longer than the hard_timeout
     :raises V8RuntimeError: If the V8 runtime throws an exception during the render
 
     """
-    polyfill_script = get_static_path("ssr_polyfills.js").read_text()
-    data_json = json_dumps(render_data)
+    data_json = render_data if isinstance(render_data, str) else json_dumps(render_data)
+    key = (script, data_json)
+    if use_cache and (cached := RENDER_CACHE.get(key)) is not None:
+        return cached
 
-    injected_script = f"var SERVER_DATA = {data_json};\n{polyfill_script}\n"
-    full_script = f"{injected_script}{script}"
+    result = _render_uncached(script, data_json, hard_timeout, sourcemap)
+    if use_cache:
+        RENDER_CACHE.put(key, result)
+    return result
 
-    debug_log_artifact("ssr_script", "js", full_script)
+
+async def render_ssr_async(
+    script: str,
+    render_data: dict[str, Any] | str,
+    hard_timeout: int | float | None = None,
+    sourcemap: str | None = None,
+) -> str:
+    """
+    Like render_ssr, but renders on the SSR thread pool so the event loop keeps
+    serving other requests and multiple renders use multiple cores.
+
+    """
+    data_json = render_data if isinstance(render_data, str) else json_dumps(render_data)
+    key = (script, data_json)
+    if (cached := RENDER_CACHE.get(key)) is not None:
+        return cached
+
+    result = await get_running_loop().run_in_executor(
+        _get_executor(),
+        _render_uncached,
+        script,
+        data_json,
+        hard_timeout,
+        sourcemap,
+    )
+    RENDER_CACHE.put(key, result)
+    return result
+
+
+def _render_uncached(
+    script: str,
+    data_json: str,
+    hard_timeout: int | float | None,
+    sourcemap: str | None,
+) -> str:
+    polyfill_script = _polyfill_script()
+
+    if debug_artifacts_enabled():
+        debug_log_artifact(
+            "ssr_script",
+            "js",
+            f"var SERVER_DATA = {data_json};\n{polyfill_script}\n{script}",
+        )
 
     try:
         # Convert to milliseconds for the rust worker
         render_result = mountaineer_rs.render_ssr(
-            full_script, int(hard_timeout * 1000) if hard_timeout else 0
+            script,
+            int(hard_timeout * 1000) if hard_timeout else 0,
+            data_json,
+            polyfill_script,
         )
     except ConnectionAbortedError:
         raise TimeoutError("SSR render was interrupted after hard timeout")
     except ValueError as e:
         original_stack = str(e)
-        js_stack = fix_exception_lines(
-            exception=original_stack, injected_script=injected_script
-        )
+        # The bundle is compiled as its own script, so stack trace line numbers
+        # already refer to the bundle as written
+        js_stack = original_stack
 
         # Prepare enhanced error context
         source_mapped_stack = None
@@ -281,7 +423,7 @@ def render_ssr(
                     location_key = f"<anonymous>:{corr_line}:{corr_col}"
                     # But extract context using original line numbers from full script
                     try:
-                        context = extract_code_context(full_script, orig_line)
+                        context = extract_code_context(script, orig_line)
                         code_context[location_key] = context
                         logging.debug(
                             f"Successfully extracted context for {location_key}"
@@ -346,7 +488,7 @@ def render_ssr(
             original_stack=original_stack,
             source_mapped_stack=source_mapped_stack,
             code_context=code_context,
-            script_content=full_script if len(code_context) > 0 else None,
+            script_content=script if len(code_context) > 0 else None,
         )
 
     return cast(str, render_result)

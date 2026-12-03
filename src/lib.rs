@@ -19,7 +19,7 @@ extern crate lazy_static;
 
 // Export mainly for use in benchmarks
 pub use lexers::strip_js_comments;
-pub use mountaineer_ssr::Ssr;
+pub use mountaineer_ssr::Runtime as SsrRuntime;
 pub use source_map::{
     make_source_map_paths_absolute, update_source_map_path, MapMetadata, SourceMapParser,
     VLQDecoder,
@@ -136,34 +136,35 @@ fn mountaineer(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build_client, m)?)?;
 
     #[pyfn(m)]
-    #[pyo3(name = "render_ssr")]
-    fn render_ssr(
-        py: Python<'_>,
-        js_string: String,
+    #[pyo3(name = "render_ssr", signature = (js_string, hard_timeout, data_json=None, prelude=""))]
+    fn render_ssr<'py>(
+        py: Python<'py>,
+        js_string: &str,
         hard_timeout: u64,
-    ) -> PyResult<Bound<'_, PyString>> {
+        data_json: Option<&str>,
+        prelude: &str,
+    ) -> PyResult<Bound<'py, PyString>> {
         /*
-         * :param js_string: the full ssr compiled .js script to execute in V8
-         * :param hard_timeout: after this many milliseconds, the V8 engine will be forcibly
-         *   terminated. Use 0 for no timeout.
+         * :param js_string: the ssr compiled .js bundle to execute in V8. Each render
+         *   runs in a fresh context on the calling thread's reused isolate.
+         * :param hard_timeout: after this many milliseconds, the V8 engine will terminate
+         *   the render. Use 0 for no timeout.
+         * :param data_json: JSON parsed into the SERVER_DATA global before each render
+         * :param prelude: script run once before the bundle is first evaluated (polyfills)
+         *
+         * The GIL is released while V8 runs, so separate Python threads render in parallel.
          *
          * :raises ConnectionAbortedError: if the hard_timeout is reached
          * :raises ValueError: if the V8 engine throws an exception, since there's probably
          *   something wrong with the script
          */
-        if cfg!(debug_assertions) {
-            debug!("Running in debug mode");
-        }
-
         let hard_timeout =
             (hard_timeout > 0).then(|| std::time::Duration::from_millis(hard_timeout));
-        let result_value = mountaineer_ssr::render(js_string, hard_timeout);
+        let result_value = py
+            .allow_threads(|| mountaineer_ssr::render(prelude, js_string, data_json, hard_timeout));
 
         match result_value {
-            Ok(result) => {
-                let result_py = result.into_pyobject(py)?;
-                Ok(result_py)
-            }
+            Ok(result) => Ok(PyString::new(py, &result)),
             Err(err) => match err {
                 SsrError::Timeout(message) => Err(PyConnectionAbortedError::new_err(message)),
                 SsrError::JavaScript(message) => Err(PyValueError::new_err(message)),

@@ -1,3 +1,4 @@
+import asyncio
 from time import monotonic_ns
 from uuid import UUID, uuid4
 
@@ -5,7 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 from mountaineer.__tests__.fixtures import get_fixture_path
-from mountaineer.ssr import V8RuntimeError, render_ssr
+from mountaineer.ssr import V8RuntimeError, render_ssr, render_ssr_async
 
 
 def test_ssr_speed_baseline():
@@ -106,3 +107,38 @@ def test_ssr_exception_context():
         assert hasattr(e, "code_context")
         assert "custom_error_text" in e.original_stack
         assert len(e.code_context) > 0
+
+
+@pytest.mark.asyncio
+async def test_ssr_async_concurrent_renders_receive_their_own_data():
+    script = "var SSR = { x: () => `<p>${SERVER_DATA.page.id}</p>` };"
+    ids = [str(uuid4()) for _ in range(64)]
+
+    rendered = await asyncio.gather(
+        *[render_ssr_async(script, {"page": {"id": id}}, hard_timeout=5) for id in ids]
+    )
+
+    assert rendered == [f"<p>{id}</p>" for id in ids]
+
+
+@pytest.mark.asyncio
+async def test_ssr_async_recovers_after_timeout():
+    script = """
+    var SSR = { x: () => {
+        if (SERVER_DATA.spin) { while (true) {} }
+        return SERVER_DATA.value;
+    } };
+    """
+
+    start = monotonic_ns()
+    with pytest.raises(TimeoutError):
+        await render_ssr_async(script, {"spin": True}, hard_timeout=0.2)
+    assert ((monotonic_ns() - start) / 1e9) < 1.0
+
+    rendered = await asyncio.gather(
+        *[
+            render_ssr_async(script, {"spin": False, "value": str(i)}, hard_timeout=5)
+            for i in range(16)
+        ]
+    )
+    assert rendered == [str(i) for i in range(16)]

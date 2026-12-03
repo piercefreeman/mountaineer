@@ -1,0 +1,62 @@
+# SSR performance notes
+
+## Decision: every render gets a fresh V8 context
+
+We keep per-request isolation in server rendering, even though reusing an already
+evaluated context is faster. A Node SSR server evaluates each module once per process,
+so module-level state is shared by every request, and leaking one user's data into
+another user's page through a module-scope store, cache or library singleton is a
+well-known failure mode there. Mountaineer has always run each render on a clean slate,
+so existing apps may hold module-level state that was safe until now. Reusing contexts
+would turn that into silent cross-request leaks, so we don't.
+
+What we do instead: each SSR thread keeps one long-lived V8 isolate and creates a new
+context for every render. V8's per-isolate compilation cache makes recompiling a bundle
+it has already seen almost free, so most of the cost of the old implementation goes away
+while no JavaScript global or module state outlives its request.
+
+Revisit only with an explicit opt-in for pages known to be stateless, not as a default.
+
+## Measurements (Dec 2026, Apple Silicon, 10 cores)
+
+`./benchmarking/load_test.sh <workers> <requests> <concurrency...>` against the
+`ci_webapp` fixture in production mode. `/complex/{id}/` returns a fresh uuid on every
+render, so every request misses the render cache; `/detail/{id}/` always hits it.
+
+V8 cost of one render of the complex page:
+
+| Mode | Per render |
+| --- | --- |
+| New isolate + compile per request (original) | ~7ms of an ~11ms request |
+| Fresh context on a reused isolate (current) | ~0.7ms |
+| Reused, already-evaluated context (rejected) | ~0.05ms |
+
+Requests per second, cache misses:
+
+| Setup | Original | Fresh context (current) | Reused context (rejected) |
+| --- | --- | --- | --- |
+| 1 worker, concurrency 32 | 89 | 2,711 | 2,797 |
+| 4 workers, concurrency 64 | — | 3,978 | 8,991 |
+
+Requests per second, cache hits: 348 → 5,478 (1 worker, concurrency 32).
+
+The original engine held the GIL for the whole render, so throughput didn't improve
+with concurrency. Renders now release the GIL and run on a thread pool
+(`MOUNTAINEER_SSR_THREADS`, default `min(4, cpu_count)`), so one process scales across
+cores: a CPU-heavy render went from 262 renders/s on one thread to 2,013 on eight.
+
+## Memory
+
+Each SSR thread's isolate settles at about 60–75MB of V8 heap because discarded
+contexts are collected lazily. It stays bounded (checked over 60k renders), and forcing
+collection with `low_memory_notification` didn't lower the peak, only added latency. A
+production process with 4 SSR threads ran at roughly 330–380MB RSS. Budget memory as
+`workers × MOUNTAINEER_SSR_THREADS × ~75MB`, and lower the thread count when running
+many uvicorn workers per machine.
+
+## Possible next steps
+
+- Share compiled code across threads with V8's code cache, so each thread doesn't
+  compile a page from scratch the first time it renders it (~3ms once per page per thread).
+- A per-isolate heap limit could trim memory, but V8 aborts the process when a render
+  exceeds it, so it needs a near-heap-limit callback first.
