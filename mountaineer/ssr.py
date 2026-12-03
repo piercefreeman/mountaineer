@@ -1,10 +1,11 @@
 import logging
 import os
+import warnings
 from asyncio import get_running_loop
 from concurrent.futures import ThreadPoolExecutor
-from functools import cache
+from functools import cache, partial
 from json import dumps as json_dumps
-from os import cpu_count as os_cpu_count, environ
+from os import environ
 from re import finditer as re_finditer
 from threading import Lock
 from typing import Any, cast
@@ -195,15 +196,17 @@ _SSR_EXECUTOR_LOCK = Lock()
 
 def ssr_thread_count() -> int:
     """
-    Number of threads that render SSR in parallel within one process. Each thread
-    owns a long-lived V8 isolate (with its compilation cache), so memory scales
-    with this value. Override with MOUNTAINEER_SSR_THREADS.
+    Number of threads that render SSR within one process. Defaults to 1: renders run
+    on a dedicated thread so they never block the event loop, and you scale across
+    cores by adding processes with `uvicorn --workers`. Each thread owns a long-lived
+    V8 isolate (~75MB), so memory grows with processes x threads. Raise
+    MOUNTAINEER_SSR_THREADS when running a single process on a multi-core machine.
 
     """
     configured = environ.get("MOUNTAINEER_SSR_THREADS")
     if configured:
         return max(1, int(configured))
-    return min(4, os_cpu_count() or 1)
+    return 1
 
 
 def _get_executor() -> ThreadPoolExecutor:
@@ -233,22 +236,21 @@ def _polyfill_script() -> str:
     return get_static_path("ssr_polyfills.js").read_text()
 
 
-def render_ssr(
+async def render_ssr_async(
     script: str,
     render_data: dict[str, Any] | str,
     hard_timeout: int | float | None = None,
     sourcemap: str | None = None,
-    use_cache: bool = True,
 ) -> str:
     """
-    Render the React component in the provided SSR javascript bundle. This file will
-    be directly executed within the V8 runtime.
+    Render the React component in the provided SSR javascript bundle. The bundle
+    runs inside an embedded V8 runtime on the SSR render thread, so the event loop
+    keeps serving other requests while it renders.
 
-    Each thread reuses one V8 isolate, whose compilation cache makes re-running an
-    already-seen bundle cheap, while every render still gets a fresh JavaScript context
-    so no global state carries over between requests. To speed up
-    requests for the same exact content (ie. same react and same data) we also cache
-    the rendered HTML for a limited number of previous calls.
+    Each render thread reuses one V8 isolate, whose compilation cache makes
+    re-running an already-seen bundle cheap, while every render still gets a fresh
+    JavaScript context so no global state carries over between requests. Rendered
+    HTML for the same bundle and data is cached for a limited number of calls.
 
     :param script: The raw code of the javascript bundle to execute. Should be pre-compiled into an
         SSR compatible package with a single entrypoint.
@@ -261,7 +263,60 @@ def render_ssr(
     :raises V8RuntimeError: If the V8 runtime throws an exception during the render
 
     """
-    data_json = render_data if isinstance(render_data, str) else json_dumps(render_data)
+    data_json = _serialize_render_data(render_data)
+    # Cache hits return right away, without a hop to the render thread
+    if (cached := RENDER_CACHE.get((script, data_json))) is not None:
+        return cached
+    return await get_running_loop().run_in_executor(
+        _get_executor(),
+        partial(render_ssr_blocking, script, data_json, hard_timeout, sourcemap),
+    )
+
+
+def render_ssr(
+    script: str,
+    render_data: dict[str, Any] | str,
+    hard_timeout: int | float | None = None,
+    sourcemap: str | None = None,
+    use_cache: bool = True,
+) -> str:
+    """
+    Deprecated: use `render_ssr_async`, which renders off the event loop.
+
+    Renders on the calling thread, blocking it until the render finishes.
+
+    """
+    warnings.warn(
+        "render_ssr is deprecated and will be removed in a future version. "
+        "Use render_ssr_async instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return render_ssr_blocking(
+        script,
+        _serialize_render_data(render_data),
+        hard_timeout,
+        sourcemap,
+        use_cache=use_cache,
+    )
+
+
+def _serialize_render_data(render_data: dict[str, Any] | str) -> str:
+    return render_data if isinstance(render_data, str) else json_dumps(render_data)
+
+
+def render_ssr_blocking(
+    script: str,
+    data_json: str,
+    hard_timeout: int | float | None = None,
+    sourcemap: str | None = None,
+    use_cache: bool = True,
+) -> str:
+    """
+    Renders on the calling thread, checking and filling the render cache. Internal:
+    the async path runs this on the render thread.
+
+    """
     key = (script, data_json)
     if use_cache and (cached := RENDER_CACHE.get(key)) is not None:
         return cached
@@ -269,34 +324,6 @@ def render_ssr(
     result = _render_uncached(script, data_json, hard_timeout, sourcemap)
     if use_cache:
         RENDER_CACHE.put(key, result)
-    return result
-
-
-async def render_ssr_async(
-    script: str,
-    render_data: dict[str, Any] | str,
-    hard_timeout: int | float | None = None,
-    sourcemap: str | None = None,
-) -> str:
-    """
-    Like render_ssr, but renders on the SSR thread pool so the event loop keeps
-    serving other requests and multiple renders use multiple cores.
-
-    """
-    data_json = render_data if isinstance(render_data, str) else json_dumps(render_data)
-    key = (script, data_json)
-    if (cached := RENDER_CACHE.get(key)) is not None:
-        return cached
-
-    result = await get_running_loop().run_in_executor(
-        _get_executor(),
-        _render_uncached,
-        script,
-        data_json,
-        hard_timeout,
-        sourcemap,
-    )
-    RENDER_CACHE.put(key, result)
     return result
 
 

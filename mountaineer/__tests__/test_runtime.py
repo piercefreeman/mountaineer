@@ -1,6 +1,8 @@
 from pathlib import Path
 from typing import Literal
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+
+import pytest
 
 from mountaineer.app import AppController
 from mountaineer.controller import ControllerBase
@@ -72,7 +74,8 @@ def test_production_frontend_is_resolved_from_route_definition(tmp_path: Path):
     assert not hasattr(definition.controller, "_bundled_scripts")
 
 
-def test_vite_client_is_generated_without_route_files(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_vite_client_is_generated_without_route_files(tmp_path: Path):
     view_root = tmp_path / "views"
     page = view_root / "home" / "page.tsx"
     page.parent.mkdir(parents=True)
@@ -94,8 +97,11 @@ def test_vite_client_is_generated_without_route_files(tmp_path: Path):
                 definition,
                 build_metadata=None,
             )
-        with patch("mountaineer.app.render_ssr", return_value="<main>Home</main>"):
-            response = app.compile_html(
+        with patch(
+            "mountaineer.app.render_ssr_async",
+            AsyncMock(return_value="<main>Home</main>"),
+        ):
+            response = await app.compile_html_async(
                 frontend.server_script,
                 RenderNull(),
                 {"RuntimeController": RenderNull()},

@@ -1,3 +1,4 @@
+import warnings
 from collections import defaultdict
 from functools import partial, wraps
 from hashlib import md5
@@ -42,7 +43,7 @@ from mountaineer.paths import ManagedViewPath, resolve_package_path
 from mountaineer.plugin import MountaineerPlugin
 from mountaineer.render import Metadata, RenderBase, RenderNull
 from mountaineer.runtime import get_runtime_payload
-from mountaineer.ssr import render_ssr, render_ssr_async
+from mountaineer.ssr import render_ssr_async, render_ssr_blocking
 
 
 class ExceptionSchema(BaseModel):
@@ -532,30 +533,53 @@ class AppController:
             controller_definition,
             build_metadata=self.get_build_metadata(),
         )
-        header_str, server_data_json = self._prepare_html(
-            controller_output, render_output
-        )
-        ssr_html = await render_ssr_async(
+        html = await self.compile_html_async(
             frontend.server_script,
-            server_data_json,
-            # TODO: Update to build param
-            hard_timeout=10,
-            sourcemap=frontend.server_sourcemap,
-        )
-        html = self._assemble_html(
-            header_str,
-            server_data_json,
-            ssr_html,
+            controller_output,
+            render_output,
             inline_client_script=frontend.client_script,
             external_client_imports=(
                 list(frontend.client_imports) if frontend.client_imports else None
             ),
+            sourcemap=frontend.server_sourcemap,
         )
 
         LOGGER.debug(
             f"Controller {controller.__class__.__name__} load time took {(monotonic_ns() - start) / 1e9}"
         )
         return html
+
+    async def compile_html_async(
+        self,
+        server_script: str,
+        page_metadata: RenderBase,
+        all_render: dict[str, RenderBase],
+        *,
+        inline_client_script: str | None = None,
+        external_client_imports: list[str] | None = None,
+        sourcemap: str | None = None,
+    ) -> HTMLResponse:
+        """
+        Compiles the HTML for a given page, with all the controller-returned
+        values hydrated into the page. Server rendering runs on the SSR render
+        thread, so the event loop stays free while the page renders.
+
+        """
+        header_str, server_data_json = self._prepare_html(page_metadata, all_render)
+        ssr_html = await render_ssr_async(
+            server_script,
+            server_data_json,
+            # TODO: Update to build param
+            hard_timeout=10,
+            sourcemap=sourcemap,
+        )
+        return self._assemble_html(
+            header_str,
+            server_data_json,
+            ssr_html,
+            inline_client_script=inline_client_script,
+            external_client_imports=external_client_imports,
+        )
 
     def compile_html(
         self,
@@ -568,15 +592,21 @@ class AppController:
         sourcemap: str | None = None,
     ) -> HTMLResponse:
         """
-        Compiles the HTML for a given page, with all the controller-returned
-        values hydrated into the page.
+        Deprecated: use `compile_html_async`, which renders off the event loop.
+
+        Renders on the calling thread, blocking it until the page is rendered.
 
         """
+        warnings.warn(
+            "AppController.compile_html is deprecated and will be removed in a "
+            "future version. Use compile_html_async instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         header_str, server_data_json = self._prepare_html(page_metadata, all_render)
-        ssr_html = render_ssr(
+        ssr_html = render_ssr_blocking(
             server_script,
             server_data_json,
-            # TODO: Update to build param
             hard_timeout=10,
             sourcemap=sourcemap,
         )

@@ -25,9 +25,10 @@ from mountaineer.frontend import FrontendEntry
 from mountaineer.paths import ManagedViewPath
 from mountaineer.plugin import MountaineerPlugin
 from mountaineer.render import Metadata, RenderBase
-from mountaineer.ssr import render_ssr
+from mountaineer.ssr import render_ssr_async
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("inline_client", [True, False])
 @pytest.mark.parametrize(
     "payload",
@@ -39,7 +40,7 @@ from mountaineer.ssr import render_ssr
     ],
     ids=["closing-tag", "mixed-case-tag", "whitespace-tag", "round-trip"],
 )
-def test_compile_html_keeps_render_data_inert(
+async def test_compile_html_keeps_render_data_inert(
     tmp_path: Path, payload: str, inline_client: bool
 ):
     class PayloadRender(RenderBase):
@@ -75,7 +76,7 @@ def test_compile_html_keeps_render_data_inert(
         "PageController": render,
         "LayoutController": render,
     }
-    response = AppController(view_root=tmp_path).compile_html(
+    response = await AppController(view_root=tmp_path).compile_html_async(
         "var SSR = {render: () => ''};",
         render,
         all_render,
@@ -89,7 +90,7 @@ def test_compile_html_keeps_render_data_inert(
     # Parse HTML before executing scripts: a browser recognizes closing tags even
     # inside JS strings, and continues to later scripts after a syntax error.
     result = json_loads(
-        render_ssr(
+        await render_ssr_async(
             f"""
             var errors = [];
             for (const script of {json_dumps(parser.scripts)}) {{
@@ -112,6 +113,21 @@ def test_compile_html_keeps_render_data_inert(
         },
         "errors": [],
     }
+
+
+def test_compile_html_sync_is_deprecated_but_still_renders(tmp_path: Path):
+    class PageRender(RenderBase):
+        name: str
+
+    render = PageRender(name="sync")
+    with pytest.warns(DeprecationWarning, match="compile_html_async"):
+        response = AppController(view_root=tmp_path).compile_html(
+            "var SSR = {render: () => `<p>${SERVER_DATA.PageController.name}</p>`};",
+            render,
+            {"PageController": render},
+            inline_client_script="void 0;",
+        )
+    assert "<p>sync</p>" in bytes(response.body).decode()
 
 
 def test_requires_render_return_value():

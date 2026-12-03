@@ -31,7 +31,8 @@ V8 cost of one render of the complex page:
 | Fresh context on a reused isolate (current) | ~0.7ms |
 | Reused, already-evaluated context (rejected) | ~0.05ms |
 
-Requests per second, cache misses:
+Requests per second, cache misses (measured with 4 render threads per process, the
+default at the time):
 
 | Setup | Original | Fresh context (current) | Reused context (rejected) |
 | --- | --- | --- | --- |
@@ -40,19 +41,24 @@ Requests per second, cache misses:
 
 Requests per second, cache hits: 348 → 5,478 (1 worker, concurrency 32).
 
-The original engine held the GIL for the whole render, so throughput didn't improve
-with concurrency. Renders now release the GIL and run on a thread pool
-(`MOUNTAINEER_SSR_THREADS`, default `min(4, cpu_count)`), so one process scales across
-cores: a CPU-heavy render went from 262 renders/s on one thread to 2,013 on eight.
+The original engine held the GIL and rendered on the event loop thread, so throughput
+didn't improve with concurrency and a slow render stalled every other request in the
+worker. Renders now release the GIL and run on a dedicated render thread, off the event
+loop.
+
+Each process defaults to one render thread (`MOUNTAINEER_SSR_THREADS=1`). Production
+scales across cores with `uvicorn --workers`, so extra threads per process would mostly
+compete with the other workers for the same cores while adding an isolate each. Raise
+the setting for single-process deployments on multi-core machines: a CPU-heavy render
+went from 262 renders/s on one thread to 2,013 on eight within one process.
 
 ## Memory
 
 Each SSR thread's isolate settles at about 60–75MB of V8 heap because discarded
 contexts are collected lazily. It stays bounded (checked over 60k renders), and forcing
 collection with `low_memory_notification` didn't lower the peak, only added latency. A
-production process with 4 SSR threads ran at roughly 330–380MB RSS. Budget memory as
-`workers × MOUNTAINEER_SSR_THREADS × ~75MB`, and lower the thread count when running
-many uvicorn workers per machine.
+production process with 4 SSR threads ran at roughly 330–380MB RSS. Budget the render
+heap as `workers × MOUNTAINEER_SSR_THREADS × ~75MB`.
 
 ## Possible next steps
 
