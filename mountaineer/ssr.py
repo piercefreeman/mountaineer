@@ -1,7 +1,6 @@
 import logging
 import os
 from asyncio import get_running_loop
-from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from json import dumps as json_dumps
@@ -11,6 +10,7 @@ from threading import Lock
 from typing import Any, cast
 
 from mountaineer import mountaineer as mountaineer_rs  # type: ignore
+from mountaineer.cache import RenderCache
 from mountaineer.logging import debug_artifacts_enabled, debug_log_artifact
 from mountaineer.source_maps import SourceMapParser
 from mountaineer.static import get_static_path
@@ -187,45 +187,7 @@ def fix_exception_lines(*, exception: str, injected_script: str):
     return exception
 
 
-class _RenderCache:
-    """
-    LRU cache of rendered HTML keyed by (bundle, SERVER_DATA json).
-
-    The bundle string is part of the key directly. Python caches a str's hash on
-    the object and compares identical objects by identity, so lookups for the
-    long-lived bundle strings held by each controller stay O(len(data_json)).
-    Shared across render threads, so mutations happen under a lock.
-
-    """
-
-    def __init__(self, maxsize: int, max_item_bytes: int):
-        self.maxsize = maxsize
-        self.max_item_bytes = max_item_bytes
-        self.entries: OrderedDict[tuple[str, str], str] = OrderedDict()
-        self.lock = Lock()
-
-    def get(self, key: tuple[str, str]) -> str | None:
-        with self.lock:
-            value = self.entries.get(key)
-            if value is not None:
-                self.entries.move_to_end(key)
-            return value
-
-    def put(self, key: tuple[str, str], value: str):
-        if len(value) > self.max_item_bytes:
-            return
-        with self.lock:
-            self.entries[key] = value
-            self.entries.move_to_end(key)
-            while len(self.entries) > self.maxsize:
-                self.entries.popitem(last=False)
-
-    def clear(self):
-        with self.lock:
-            self.entries.clear()
-
-
-RENDER_CACHE = _RenderCache(maxsize=128, max_item_bytes=5 * 1024 * 1024)
+RENDER_CACHE = RenderCache(maxsize=128, max_item_bytes=5 * 1024 * 1024)
 
 _SSR_EXECUTOR: ThreadPoolExecutor | None = None
 _SSR_EXECUTOR_LOCK = Lock()
