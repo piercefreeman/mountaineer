@@ -1,3 +1,4 @@
+import warnings
 from collections import defaultdict
 from functools import partial, wraps
 from hashlib import md5
@@ -42,7 +43,7 @@ from mountaineer.paths import ManagedViewPath, resolve_package_path
 from mountaineer.plugin import MountaineerPlugin
 from mountaineer.render import Metadata, RenderBase, RenderNull
 from mountaineer.runtime import get_runtime_payload
-from mountaineer.ssr import render_ssr
+from mountaineer.ssr import render_ssr_async, render_ssr_blocking
 
 
 class ExceptionSchema(BaseModel):
@@ -532,7 +533,7 @@ class AppController:
             controller_definition,
             build_metadata=self.get_build_metadata(),
         )
-        html = self.compile_html(
+        html = await self.compile_html_async(
             frontend.server_script,
             controller_output,
             render_output,
@@ -548,7 +549,7 @@ class AppController:
         )
         return html
 
-    def compile_html(
+    async def compile_html_async(
         self,
         server_script: str,
         page_metadata: RenderBase,
@@ -560,7 +561,71 @@ class AppController:
     ) -> HTMLResponse:
         """
         Compiles the HTML for a given page, with all the controller-returned
-        values hydrated into the page.
+        values hydrated into the page. Server rendering runs on the SSR render
+        thread, so the event loop stays free while the page renders.
+
+        """
+        header_str, server_data_json = self._prepare_html(page_metadata, all_render)
+        ssr_html = await render_ssr_async(
+            server_script,
+            server_data_json,
+            # TODO: Update to build param
+            hard_timeout=10,
+            sourcemap=sourcemap,
+        )
+        return self._assemble_html(
+            header_str,
+            server_data_json,
+            ssr_html,
+            inline_client_script=inline_client_script,
+            external_client_imports=external_client_imports,
+        )
+
+    def compile_html(
+        self,
+        server_script: str,
+        page_metadata: RenderBase,
+        all_render: dict[str, RenderBase],
+        *,
+        inline_client_script: str | None = None,
+        external_client_imports: list[str] | None = None,
+        sourcemap: str | None = None,
+    ) -> HTMLResponse:
+        """
+        Deprecated: use `compile_html_async`, which renders off the event loop.
+
+        Renders on the calling thread, blocking it until the page is rendered.
+
+        """
+        warnings.warn(
+            "AppController.compile_html is deprecated and will be removed in a "
+            "future version. Use compile_html_async instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        header_str, server_data_json = self._prepare_html(page_metadata, all_render)
+        ssr_html = render_ssr_blocking(
+            server_script,
+            server_data_json,
+            hard_timeout=10,
+            sourcemap=sourcemap,
+        )
+        return self._assemble_html(
+            header_str,
+            server_data_json,
+            ssr_html,
+            inline_client_script=inline_client_script,
+            external_client_imports=external_client_imports,
+        )
+
+    def _prepare_html(
+        self,
+        page_metadata: RenderBase,
+        all_render: dict[str, RenderBase],
+    ) -> tuple[str, str]:
+        """
+        Builds the page header and serializes the render data once, so the same JSON
+        feeds the SSR render and the client hydration payload.
 
         """
         metadata: Metadata | None
@@ -598,20 +663,23 @@ class AppController:
         )
         header_str = "\n".join(header_tags)
 
-        # Client-side react scripts that will hydrate the server side contents on load
-        server_data_json = {
-            render_key: context.model_dump(mode="json")
-            for render_key, context in all_render.items()
-        }
-
-        ssr_html = render_ssr(
-            server_script,
-            server_data_json,
-            # TODO: Update to build param
-            hard_timeout=10,
-            sourcemap=sourcemap,
+        server_data_json = json_dumps(
+            {
+                render_key: context.model_dump(mode="json")
+                for render_key, context in all_render.items()
+            }
         )
+        return header_str, server_data_json
 
+    def _assemble_html(
+        self,
+        header_str: str,
+        server_data_json: str,
+        ssr_html: str,
+        *,
+        inline_client_script: str | None = None,
+        external_client_imports: list[str] | None = None,
+    ) -> HTMLResponse:
         # Before building up the inline client script, log it to the temp directory
         # so we can inspect it in the debugger
         if inline_client_script is not None:
@@ -655,7 +723,7 @@ class AppController:
 
         # HTML parses script end tags even inside JSON strings. Escaping "<"
         # prevents tag/comment boundaries while preserving the JavaScript value.
-        escaped_server_data = json_dumps(server_data_json).replace("<", "\\u003c")
+        escaped_server_data = server_data_json.replace("<", "\\u003c")
 
         page_contents = f"""
         <html>

@@ -90,6 +90,20 @@ The final image does not include Node.js or Vite. Production serves Vite's
 browser artifacts as static files and executes its self-contained SSR artifacts
 inside Mountaineer's embedded V8 runtime.
 
+## Scaling Server Rendering
+
+Each Python process renders pages on a dedicated render thread, so server rendering
+never blocks the event loop and other requests keep being served while a page renders.
+That thread keeps a long-lived V8 isolate (about 75MB) between requests.
+
+Scale across cores by adding processes with `uvicorn --workers`. By default each process
+has a single render thread, so memory grows by roughly one isolate per worker. If you
+run a single process on a multi-core machine instead, set `MOUNTAINEER_SSR_THREADS` to
+render on several threads in that process. Each extra thread adds its own isolate.
+
+Every render runs in a fresh JavaScript context, so globals and module state set by your
+page code never carry over from one request to the next.
+
 ## Local Testing
 
 Once your Docker image is built, the best way to test it is to run it locally with `docker run`.

@@ -147,14 +147,22 @@ def pluralize(count: int, singular: str, plural: str) -> str:
 RUNTIME_ARITFACT_TMP_DIR: Path | None = None
 
 
+def debug_artifacts_enabled() -> bool:
+    """
+    Artifacts are only logged during the highest level of verbosity. Check this before
+    building expensive artifact content.
+
+    """
+    return (
+        VERBOSITY_MAPPING[environ.get("MOUNTAINEER_LOG_LEVEL", "WARNING")]
+        <= logging.DEBUG
+    )
+
+
 def debug_log_artifact(artifact_prefix: str, extension: str, content: str):
     global RUNTIME_ARITFACT_TMP_DIR
 
-    # Only log during highest level of verbosity
-    if (
-        VERBOSITY_MAPPING[environ.get("MOUNTAINEER_LOG_LEVEL", "WARNING")]
-        > logging.DEBUG
-    ):
+    if not debug_artifacts_enabled():
         return
 
     if RUNTIME_ARITFACT_TMP_DIR is None:

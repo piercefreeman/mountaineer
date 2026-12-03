@@ -18,7 +18,7 @@ from mountaineer.__tests__.fixtures import get_fixture_path
 from mountaineer.cli import handle_build
 from mountaineer.development.packages import find_packages_with_prefix
 from mountaineer.io import get_free_port
-from mountaineer.ssr import render_ssr
+from mountaineer.ssr import render_ssr_async
 
 
 @pytest.fixture
@@ -81,10 +81,12 @@ def test_handle_build_preserves_dynamic_import_graph_for_client_only_modules(
     ssr_dir = package_dir / "views" / ".mountaineer" / "ssr"
 
     _assert_relative_js_imports_resolve(static_dir)
-    html = render_ssr(
-        (ssr_dir / "client_only_controller.js").read_text(),
-        {},
-        sourcemap=(ssr_dir / "client_only_controller.js.map").read_text(),
+    html = asyncio.run(
+        render_ssr_async(
+            (ssr_dir / "client_only_controller.js").read_text(),
+            {},
+            sourcemap=(ssr_dir / "client_only_controller.js.map").read_text(),
+        )
     )
     assert "<h1>Client Only Test</h1>" in html
     assert "Loading browser-only component" not in html

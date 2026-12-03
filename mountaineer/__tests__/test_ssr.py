@@ -1,3 +1,4 @@
+import asyncio
 from time import monotonic_ns
 from uuid import UUID, uuid4
 
@@ -5,10 +6,11 @@ import pytest
 from pydantic import BaseModel
 
 from mountaineer.__tests__.fixtures import get_fixture_path
-from mountaineer.ssr import V8RuntimeError, render_ssr
+from mountaineer.ssr import V8RuntimeError, render_ssr, render_ssr_async
 
 
-def test_ssr_speed_baseline():
+@pytest.mark.asyncio
+async def test_ssr_speed_baseline():
     all_measurements: list[float] = []
 
     js_contents = get_fixture_path("home_controller_ssr_with_react.js").read_text()
@@ -23,7 +25,7 @@ def test_ssr_speed_baseline():
 
     for _ in range(50):
         start = monotonic_ns()
-        render_ssr(
+        await render_ssr_async(
             js_contents,
             FakeModel(random_id=uuid4()).model_dump(mode="json"),
             hard_timeout=1,
@@ -35,7 +37,8 @@ def test_ssr_speed_baseline():
 
 # We expect an exception is raised in our thread so we don't need
 # the additional log about it
-def test_ssr_timeout():
+@pytest.mark.asyncio
+async def test_ssr_timeout():
     js_contents = get_fixture_path("complex_controller_ssr_with_react.js").read_text()
 
     class FakeWaitDurationModel(BaseModel):
@@ -51,7 +54,7 @@ def test_ssr_timeout():
 
     start = monotonic_ns()
     with pytest.raises(TimeoutError):
-        render_ssr(
+        await render_ssr_async(
             script=js_contents,
             render_data=FakeWaitDurationModel(
                 delay_loops=5, random_id=uuid4()
@@ -61,7 +64,8 @@ def test_ssr_timeout():
     assert ((monotonic_ns() - start) / 1e9) < 1.0
 
 
-def test_ssr_exception_context():
+@pytest.mark.asyncio
+async def test_ssr_exception_context():
     """
     Ensure we report the context of V8 runtime exceptions with enhanced information.
     """
@@ -82,7 +86,7 @@ def test_ssr_exception_context():
     """
 
     try:
-        render_ssr(
+        await render_ssr_async(
             script=js_contents,
             render_data=FakeModel(random_id=uuid4()).model_dump(mode="json"),
             hard_timeout=0,
@@ -106,3 +110,47 @@ def test_ssr_exception_context():
         assert hasattr(e, "code_context")
         assert "custom_error_text" in e.original_stack
         assert len(e.code_context) > 0
+
+
+@pytest.mark.asyncio
+async def test_ssr_async_concurrent_renders_receive_their_own_data():
+    script = "var SSR = { x: () => `<p>${SERVER_DATA.page.id}</p>` };"
+    ids = [str(uuid4()) for _ in range(64)]
+
+    rendered = await asyncio.gather(
+        *[render_ssr_async(script, {"page": {"id": id}}, hard_timeout=5) for id in ids]
+    )
+
+    assert rendered == [f"<p>{id}</p>" for id in ids]
+
+
+@pytest.mark.asyncio
+async def test_ssr_async_recovers_after_timeout():
+    script = """
+    var SSR = { x: () => {
+        if (SERVER_DATA.spin) { while (true) {} }
+        return SERVER_DATA.value;
+    } };
+    """
+
+    start = monotonic_ns()
+    with pytest.raises(TimeoutError):
+        await render_ssr_async(script, {"spin": True}, hard_timeout=0.2)
+    assert ((monotonic_ns() - start) / 1e9) < 1.0
+
+    rendered = await asyncio.gather(
+        *[
+            render_ssr_async(script, {"spin": False, "value": str(i)}, hard_timeout=5)
+            for i in range(16)
+        ]
+    )
+    assert rendered == [str(i) for i in range(16)]
+
+
+def test_render_ssr_sync_is_deprecated_but_still_renders():
+    with pytest.warns(DeprecationWarning, match="render_ssr_async"):
+        html = render_ssr(
+            "var SSR = { x: () => `<p>${SERVER_DATA.name}</p>` };",
+            {"name": "sync"},
+        )
+    assert html == "<p>sync</p>"

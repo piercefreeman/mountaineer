@@ -1,11 +1,17 @@
 import logging
+import os
+import warnings
+from asyncio import get_running_loop
+from concurrent.futures import ThreadPoolExecutor
+from functools import cache, partial
 from json import dumps as json_dumps
+from os import environ
 from re import finditer as re_finditer
+from threading import Lock
 from typing import Any, cast
 
 from mountaineer import mountaineer as mountaineer_rs  # type: ignore
-from mountaineer.cache import extended_lru_cache
-from mountaineer.logging import debug_log_artifact
+from mountaineer.logging import debug_artifacts_enabled, debug_log_artifact
 from mountaineer.source_maps import SourceMapParser
 from mountaineer.static import get_static_path
 
@@ -181,51 +187,158 @@ def fix_exception_lines(*, exception: str, injected_script: str):
     return exception
 
 
-@extended_lru_cache(maxsize=128, max_size_mb=5)
-def render_ssr(
+_SSR_EXECUTOR: ThreadPoolExecutor | None = None
+_SSR_EXECUTOR_LOCK = Lock()
+
+
+def ssr_thread_count() -> int:
+    """
+    Number of threads that render SSR within one process. Defaults to 1: renders run
+    on a dedicated thread so they never block the event loop, and you scale across
+    cores by adding processes with `uvicorn --workers`. Each thread owns a long-lived
+    V8 isolate (~75MB), so memory grows with processes x threads. Raise
+    MOUNTAINEER_SSR_THREADS when running a single process on a multi-core machine.
+
+    """
+    configured = environ.get("MOUNTAINEER_SSR_THREADS")
+    if configured:
+        return max(1, int(configured))
+    return 1
+
+
+def _get_executor() -> ThreadPoolExecutor:
+    global _SSR_EXECUTOR
+    if _SSR_EXECUTOR is None:
+        with _SSR_EXECUTOR_LOCK:
+            if _SSR_EXECUTOR is None:
+                _SSR_EXECUTOR = ThreadPoolExecutor(
+                    max_workers=ssr_thread_count(),
+                    thread_name_prefix="mountaineer-ssr",
+                )
+    return _SSR_EXECUTOR
+
+
+def _reset_executor_after_fork():
+    # Worker threads (and their isolates) don't survive a fork
+    global _SSR_EXECUTOR
+    _SSR_EXECUTOR = None
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_executor_after_fork)
+
+
+@cache
+def _polyfill_script() -> str:
+    return get_static_path("ssr_polyfills.js").read_text()
+
+
+async def render_ssr_async(
     script: str,
-    render_data: dict[str, Any],
+    render_data: dict[str, Any] | str,
     hard_timeout: int | float | None = None,
     sourcemap: str | None = None,
 ) -> str:
     """
-    Render the React component in the provided SSR javascript bundle. This file will
-    be directly executed within the V8 runtime.
+    Render the React component in the provided SSR javascript bundle. The bundle
+    runs inside an embedded V8 runtime on the SSR render thread, so the event loop
+    keeps serving other requests while it renders.
 
-    To speed up requests for the same exact content (ie. same react and same data)
-    we cache the result of the render_ssr_rust call by default for a limited amount of
-    previous calls. We limit the overall size of this cache to 5MB.
+    Each render thread reuses one V8 isolate, whose compilation cache makes
+    re-running an already-seen bundle cheap, while every render still gets a fresh
+    JavaScript context so no global state carries over between requests.
 
     :param script: The raw code of the javascript bundle to execute. Should be pre-compiled into an
         SSR compatible package with a single entrypoint.
-    :param render_data: The data to inject into the SSR javascript bundle
+    :param render_data: The data to inject into the SSR javascript bundle, either as a
+        JSON-serializable dict or as an already-serialized JSON string
     :param hard_timeout: The maximum time to allow the render to take in seconds. If the render takes
-        longer than this time, our thread supervisor will kick in and terminate the rust worker.
+        longer than this time, V8 will terminate the render.
 
     :raises TimeoutError: If the render takes longer than the hard_timeout
     :raises V8RuntimeError: If the V8 runtime throws an exception during the render
 
     """
-    polyfill_script = get_static_path("ssr_polyfills.js").read_text()
-    data_json = json_dumps(render_data)
+    return await get_running_loop().run_in_executor(
+        _get_executor(),
+        partial(
+            render_ssr_blocking,
+            script,
+            _serialize_render_data(render_data),
+            hard_timeout,
+            sourcemap,
+        ),
+    )
 
-    injected_script = f"var SERVER_DATA = {data_json};\n{polyfill_script}\n"
-    full_script = f"{injected_script}{script}"
 
-    debug_log_artifact("ssr_script", "js", full_script)
+def render_ssr(
+    script: str,
+    render_data: dict[str, Any] | str,
+    hard_timeout: int | float | None = None,
+    sourcemap: str | None = None,
+    use_cache: bool = True,
+) -> str:
+    """
+    Deprecated: use `render_ssr_async`, which renders off the event loop.
+
+    Renders on the calling thread, blocking it until the render finishes.
+    `use_cache` is accepted for compatibility and has no effect: rendered HTML is
+    no longer cached.
+
+    """
+    warnings.warn(
+        "render_ssr is deprecated and will be removed in a future version. "
+        "Use render_ssr_async instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return render_ssr_blocking(
+        script,
+        _serialize_render_data(render_data),
+        hard_timeout,
+        sourcemap,
+    )
+
+
+def _serialize_render_data(render_data: dict[str, Any] | str) -> str:
+    return render_data if isinstance(render_data, str) else json_dumps(render_data)
+
+
+def render_ssr_blocking(
+    script: str,
+    data_json: str,
+    hard_timeout: int | float | None = None,
+    sourcemap: str | None = None,
+) -> str:
+    """
+    Renders on the calling thread. Internal: the async path runs this on the
+    render thread.
+
+    """
+    polyfill_script = _polyfill_script()
+
+    if debug_artifacts_enabled():
+        debug_log_artifact(
+            "ssr_script",
+            "js",
+            f"var SERVER_DATA = {data_json};\n{polyfill_script}\n{script}",
+        )
 
     try:
         # Convert to milliseconds for the rust worker
         render_result = mountaineer_rs.render_ssr(
-            full_script, int(hard_timeout * 1000) if hard_timeout else 0
+            script,
+            int(hard_timeout * 1000) if hard_timeout else 0,
+            data_json,
+            polyfill_script,
         )
     except ConnectionAbortedError:
         raise TimeoutError("SSR render was interrupted after hard timeout")
     except ValueError as e:
         original_stack = str(e)
-        js_stack = fix_exception_lines(
-            exception=original_stack, injected_script=injected_script
-        )
+        # The bundle is compiled as its own script, so stack trace line numbers
+        # already refer to the bundle as written
+        js_stack = original_stack
 
         # Prepare enhanced error context
         source_mapped_stack = None
@@ -281,7 +394,7 @@ def render_ssr(
                     location_key = f"<anonymous>:{corr_line}:{corr_col}"
                     # But extract context using original line numbers from full script
                     try:
-                        context = extract_code_context(full_script, orig_line)
+                        context = extract_code_context(script, orig_line)
                         code_context[location_key] = context
                         logging.debug(
                             f"Successfully extracted context for {location_key}"
@@ -346,7 +459,7 @@ def render_ssr(
             original_stack=original_stack,
             source_mapped_stack=source_mapped_stack,
             code_context=code_context,
-            script_content=full_script if len(code_context) > 0 else None,
+            script_content=script if len(code_context) > 0 else None,
         )
 
     return cast(str, render_result)

@@ -26,18 +26,17 @@
 // IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 // DEALINGS IN THE SOFTWARE.
 
+use crate::timeout::Deadline;
 use crate::{Error, Result};
 use std::io::Write;
 use std::sync::{Arc, Mutex, Once};
+use std::time::Duration;
 
 type Writer = Arc<Mutex<dyn Write + Send + 'static>>;
 
-/// A JavaScript source bundle and the object whose functions produce rendered output.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Ssr<'a> {
-    source: String,
-    entry_point: &'a str,
-}
+const ENTRY_POINT: &str = "SSR";
+const SERVER_DATA: &str = "SERVER_DATA";
+const CONSOLE_TYPES: [&str; 5] = ["log", "warn", "info", "debug", "error"];
 
 struct LoggerData {
     console_type: &'static str,
@@ -48,122 +47,182 @@ pub(crate) fn initialize() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         v8::icu::set_common_data_73(deno_core_icudata::ICU_DATA).unwrap();
-        let platform = v8::new_default_platform(0, false).make_shared();
+        // The default platform protects V8's JIT memory with memory protection
+        // keys (PKU). Only the thread that initializes V8, and threads it spawns
+        // afterwards, get access to that memory, so rendering on any other
+        // thread segfaults on CPUs with PKU. Our render threads are created by
+        // Python's thread pool (or the test harness) independently of whichever
+        // thread happens to initialize V8 first, so use the unprotected platform.
+        let platform = v8::new_unprotected_default_platform(0, false).make_shared();
         v8::V8::initialize_platform(platform);
         v8::V8::initialize();
     });
 }
 
-impl<'a> Ssr<'a> {
-    /// Creates an SSR bundle that resolves functions from `entry_point`.
-    pub fn new(source: String, entry_point: &'a str) -> Self {
+/// A reusable V8 isolate that renders every request in a fresh context.
+///
+/// Creating an isolate and compiling a bundle (React plus the page) from
+/// scratch dominates the cost of a cold render. The runtime keeps one isolate
+/// alive, so V8's per-isolate compilation cache turns recompiling an
+/// already-seen bundle into a cache lookup. Every render still gets a brand-new
+/// context, so no JavaScript global or module state outlives the request that
+/// created it. See `benchmarking/NOTES.md` for why we keep that isolation
+/// and the measurements behind it.
+///
+/// A runtime is bound to the thread that created it.
+pub struct Runtime {
+    logger: Box<[LoggerData]>,
+    isolate: v8::OwnedIsolate,
+}
+
+impl Runtime {
+    /// Creates a runtime that writes `console.*` output to stdout.
+    pub fn new() -> Self {
+        Self::with_writer(Arc::new(Mutex::new(std::io::stdout())))
+    }
+
+    fn with_writer(stdout: Writer) -> Self {
+        initialize();
         Self {
-            source,
-            entry_point,
+            logger: CONSOLE_TYPES
+                .map(|console_type| LoggerData {
+                    console_type,
+                    stdout: stdout.clone(),
+                })
+                .into(),
+            isolate: v8::Isolate::new(Default::default()),
         }
     }
 
-    /// Executes every function exported by the entry-point object and concatenates the results.
-    pub fn render_to_string(&self, params: Option<&str>) -> Result<String> {
-        Self::render(
-            &self.source,
-            self.entry_point,
-            params,
-            Arc::new(Mutex::new(std::io::stdout())),
-        )
+    /// Renders `source` by concatenating the output of every function on its
+    /// `SSR` entry-point object.
+    ///
+    /// `prelude` runs before the bundle (polyfills). `data_json` is parsed into
+    /// the `SERVER_DATA` global before either runs.
+    pub fn render(
+        &mut self,
+        prelude: &str,
+        source: &str,
+        data_json: Option<&str>,
+        hard_timeout: Option<Duration>,
+    ) -> Result<String> {
+        // Clear any termination left behind by a render that unwound before it
+        // could clean up after itself.
+        self.isolate.cancel_terminate_execution();
+
+        let mut deadline = None;
+        let result =
+            self.render_in_new_context(prelude, source, data_json, hard_timeout, &mut deadline);
+
+        // Once disarmed the watchdog can no longer terminate this isolate, so a
+        // termination it already requested can be cleared for the next render.
+        if deadline.is_some_and(Deadline::disarm) {
+            self.isolate.cancel_terminate_execution();
+            if result.is_err() {
+                return Err(Error::Timeout("Function execution timed out".into()));
+            }
+        }
+        result
     }
 
-    fn render(
+    fn render_in_new_context(
+        &mut self,
+        prelude: &str,
         source: &str,
-        entry_point: &str,
-        params: Option<&str>,
-        stdout: Writer,
+        data_json: Option<&str>,
+        hard_timeout: Option<Duration>,
+        deadline: &mut Option<Deadline>,
     ) -> Result<String> {
-        initialize();
+        let scope = &mut v8::HandleScope::new(&mut self.isolate);
+        let mut context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        Self::inject_logger(&mut context, scope, &self.logger);
 
-        /*
-         * Main entrypoint for rendering, takes a source string (containing one or many functions) and
-         * an entry point (ie. function name to execute) and returns the result of the execution as
-         * a string.
-         */
-        // let isolate_params = v8::CreateParams::default().heap_limits(0, 2000 * 1024 * 1024);
-        let isolate = &mut v8::Isolate::new(Default::default());
-        let handle_scope = &mut v8::HandleScope::new(isolate);
-        let mut context = v8::Context::new(handle_scope, Default::default());
-        let scope = &mut v8::ContextScope::new(handle_scope, context);
-
-        let logger_data =
-            ["log", "warn", "info", "debug", "error"].map(|console_type| LoggerData {
-                console_type,
-                stdout: stdout.clone(),
-            });
-        Self::inject_logger(&mut context, scope, &logger_data);
-
-        // Encapsulate all V8 operations that might throw exceptions within this TryCatch block
         let try_catch = &mut v8::TryCatch::new(scope);
+        Self::set_server_data(try_catch, data_json)?;
 
-        let code = match v8::String::new(try_catch, &format!("{source}\n;{entry_point}")) {
-            Some(code) => code,
-            None => {
-                // This typically shouldn't fail unless there's a serious issue (like out of memory),
-                // so we don't handle it specifically with try_catch.
-                return Err(Error::JavaScript("Failed to create code string".into()));
-            }
-        };
+        // Only page code can run away, so the deadline covers just the part of
+        // the render that executes it. Setting up the context never runs user
+        // code, and V8 isn't built to be terminated in the middle of that.
+        *deadline =
+            hard_timeout.map(|timeout| Deadline::arm(try_catch.thread_safe_handle(), timeout));
 
-        let script = if let Some(s) = v8::Script::compile(try_catch, code, None) {
-            s
-        } else {
-            return Err(Error::JavaScript(Self::extract_exception_message(
-                try_catch,
-                "Script compilation failed",
-            )));
-        };
-
-        let result = if let Some(r) = script.run(try_catch) {
-            r
-        } else {
-            return Err(Error::JavaScript(Self::extract_exception_message(
-                try_catch,
-                "Script execution failed",
-            )));
-        };
-
-        let object = if let Some(obj) = result.to_object(try_catch) {
-            obj
-        } else {
+        if !prelude.is_empty() {
+            Self::run_script(try_catch, prelude, "Prelude")?;
+        }
+        // Compile the bundle as its own script so stack trace line numbers
+        // refer to the bundle as written.
+        let result = Self::run_script(try_catch, &format!("{source}\n;{ENTRY_POINT}"), "Script")?;
+        let Some(entry) = result.to_object(try_catch) else {
             return Err(Error::JavaScript(Self::extract_exception_message(
                 try_catch,
                 "Result is not an object",
             )));
         };
 
-        let functions = Self::entrypoint_functions(try_catch, object)?;
-
-        let params_v8 = match v8::String::new(try_catch, params.unwrap_or_default()) {
-            Some(s) => s.into(),
-            None => v8::undefined(try_catch).into(),
-        };
-
+        let undefined = v8::undefined(try_catch).into();
         let mut rendered = String::new();
-
-        for (name, function) in functions {
-            let result = function.call(try_catch, object.into(), &[params_v8]);
-            if try_catch.has_caught() {
+        for (name, function) in Self::entrypoint_functions(try_catch, entry)? {
+            let result = function.call(try_catch, entry.into(), &[undefined]);
+            let Some(result) = result.filter(|_| !try_catch.has_caught()) else {
                 return Err(Error::JavaScript(Self::extract_exception_message(
                     try_catch,
                     &format!("Error calling function '{name}'"),
                 )));
-            }
-
-            let result_str = result
-                .expect("Function call did not return a value")
-                .to_rust_string_lossy(try_catch);
-
-            rendered.push_str(&result_str);
+            };
+            rendered.push_str(&result.to_rust_string_lossy(try_catch));
         }
 
         Ok(rendered)
+    }
+
+    fn run_script<'s>(
+        try_catch: &mut v8::TryCatch<'s, v8::HandleScope>,
+        code: &str,
+        label: &str,
+    ) -> Result<v8::Local<'s, v8::Value>> {
+        let Some(code) = v8::String::new(try_catch, code) else {
+            return Err(Error::JavaScript("Failed to create code string".into()));
+        };
+        let Some(script) = v8::Script::compile(try_catch, code, None) else {
+            return Err(Error::JavaScript(Self::extract_exception_message(
+                try_catch,
+                &format!("{label} compilation failed"),
+            )));
+        };
+        script.run(try_catch).ok_or_else(|| {
+            Error::JavaScript(Self::extract_exception_message(
+                try_catch,
+                &format!("{label} execution failed"),
+            ))
+        })
+    }
+
+    fn set_server_data(
+        try_catch: &mut v8::TryCatch<v8::HandleScope>,
+        data_json: Option<&str>,
+    ) -> Result<()> {
+        let value = match data_json {
+            Some(data_json) => {
+                let Some(text) = v8::String::new(try_catch, data_json) else {
+                    return Err(Error::JavaScript(
+                        "Failed to create SERVER_DATA string".into(),
+                    ));
+                };
+                let Some(value) = v8::json::parse(try_catch, text) else {
+                    return Err(Error::JavaScript(Self::extract_exception_message(
+                        try_catch,
+                        "Failed to parse SERVER_DATA",
+                    )));
+                };
+                value
+            }
+            None => v8::undefined(try_catch).into(),
+        };
+        let global = try_catch.get_current_context().global(try_catch);
+        let key = v8::String::new(try_catch, SERVER_DATA).unwrap();
+        global.set(try_catch, key.into(), value);
+        Ok(())
     }
 
     fn inject_logger(
@@ -184,16 +243,13 @@ impl<'a> Ssr<'a> {
             });
 
         for data in logger_data {
+            // The logger data lives in a boxed slice owned by the runtime, which
+            // outlives every context it creates, so the raw pointer stays valid.
+            // V8 functions take plain function pointers rather than closures, so we
+            // pass the pointer through a v8::External.
             let logger_data_external =
                 v8::External::new(scope, data as *const LoggerData as *mut std::ffi::c_void);
 
-            // Normally, we'd just use a closure to pass the console data into our handler function.
-            // However, the Function() syntax in V8 relies on us passing a raw function _pointer_ into
-            // the C++ engine. Closures in rust create an AnonymousClosure struct which isn't compatible
-            // with the function interface. We instead pass our necessary variables into a v8::External data
-            // structure and then extract them in our handler function.
-            // If we need to pass other rust-native types in the future, we can do something similar
-            // and just pass the pointers.
             let logger_fn = v8::Function::builder(
                 move |scope: &mut v8::HandleScope,
                       args: v8::FunctionCallbackArguments,
@@ -294,21 +350,20 @@ impl<'a> Ssr<'a> {
         try_catch: &mut v8::TryCatch<v8::HandleScope>,
         user_msg: &str,
     ) -> String {
+        if try_catch.has_terminated() {
+            return format!("{user_msg}: execution was terminated");
+        }
         if let Some(exception) = try_catch.exception() {
             let exceptions = try_catch.stack_trace();
             let mut scope = v8::EscapableHandleScope::new(try_catch);
 
-            // Directly use try_catch for extracting the exception message
             let msg = exception.to_rust_string_lossy(&mut scope);
-
-            // Directly use try_catch to get the stack trace if available
             let maybe_stack = exceptions.map_or_else(String::new, |trace| {
                 format!("\nStack: {}", trace.to_rust_string_lossy(&mut scope))
             });
 
             format!("{user_msg}: {msg}{maybe_stack}")
         } else {
-            // Return a default message or further handle the lack of exception details
             "An unknown error occurred".to_string()
         }
     }
@@ -353,65 +408,61 @@ impl<'a> Ssr<'a> {
     }
 }
 
+impl Default for Runtime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::time::Instant;
+
+    fn render(source: &str) -> Result<String> {
+        Runtime::new().render("", source, None, None)
+    }
 
     #[test]
     fn render_no_timeout() {
-        let js_string = r##"var SSR = { renderToString: () => "<html></html>" };"##.to_string();
-        let result = crate::render(js_string, None).unwrap();
-        assert_eq!(result, "<html></html>");
+        let result = crate::render(
+            "",
+            r##"var SSR = { renderToString: () => "<html></html>" };"##,
+            None,
+            None,
+        );
+        assert_eq!(result.unwrap(), "<html></html>");
     }
 
     #[test]
     fn render_ignores_a_trailing_line_comment() {
-        let js = Ssr::new(
-            "var SSR = { renderToString: () => \"<html></html>\" };\n//# sourceMappingURL=ssr.js.map"
-                .to_string(),
-            "SSR",
+        let result = render(
+            "var SSR = { renderToString: () => \"<html></html>\" };\n//# sourceMappingURL=ssr.js.map",
         );
-
-        assert_eq!(js.render_to_string(None).unwrap(), "<html></html>");
+        assert_eq!(result.unwrap(), "<html></html>");
     }
 
     #[test]
     fn render_with_timeout() {
-        let js_string = r##"var SSR = { renderToString: () => "<html></html>" };"##.to_string();
-        let result = crate::render(js_string, Some(Duration::from_millis(2000))).unwrap();
-        assert_eq!(result, "<html></html>");
-    }
-
-    #[test]
-    fn check_ssr_struct_instance() {
-        let js = Ssr::new(
-            r##"var SSR = {x: () => "<html></html>"};"##.to_string(),
-            "SSR",
+        let result = crate::render(
+            "",
+            r##"var SSR = { renderToString: () => "<html></html>" };"##,
+            None,
+            Some(Duration::from_millis(2000)),
         );
-
-        assert_eq!(
-            js,
-            Ssr {
-                source: r##"var SSR = {x: () => "<html></html>"};"##.to_string(),
-                entry_point: "SSR"
-            }
-        )
+        assert_eq!(result.unwrap(), "<html></html>");
     }
 
     #[test]
     fn check_exception() {
-        let js = Ssr::new(
+        let result = render(
             r##"
                 var SSR = {
                     x: () => {
                         throw new Error('custom_error_text')
                     }
-                };"##
-                .to_string(),
-            "SSR",
+                };"##,
         );
-        let result = js.render_to_string(None);
 
         assert_eq!(
             result,
@@ -420,46 +471,169 @@ mod tests {
     }
 
     #[test]
-    fn test_render_to_string() {
-        let js = Ssr::new(
-            r##"
-                var SSR = {
-                    x: () => "<html></html>"
-                };"##
-                .to_string(),
-            "SSR",
-        );
-        let result = js.render_to_string(None);
-
-        assert_eq!(result, Ok("<html></html>".to_string()))
-    }
-
-    #[test]
     fn renders_entrypoint_functions_in_export_order() {
-        let js = Ssr::new(
-            "var SSR = { head: () => '<head>', body: () => '<body>' };".to_string(),
-            "SSR",
-        );
-
-        assert_eq!(js.render_to_string(None).unwrap(), "<head><body>");
+        let result = render("var SSR = { head: () => '<head>', body: () => '<body>' };");
+        assert_eq!(result.unwrap(), "<head><body>");
     }
 
     #[test]
     fn rejects_non_function_entrypoint_properties() {
-        let js = Ssr::new("var SSR = { renderToString: 42 };".to_string(), "SSR");
-
         assert!(matches!(
-            js.render_to_string(None),
+            render("var SSR = { renderToString: 42 };"),
             Err(Error::JavaScript(message)) if message.contains("is not a function")
         ));
     }
 
     #[test]
-    fn test_log_to_stdout() {
-        // Create a synthetic stdout that we can inspect
-        let stdout = Arc::new(Mutex::new(Vec::new()));
+    fn prelude_runs_before_the_bundle() {
+        let result = Runtime::new().render(
+            "var greeting = 'hello';",
+            "var SSR = { x: () => greeting };",
+            None,
+            None,
+        );
+        assert_eq!(result.unwrap(), "hello");
+    }
 
-        let result = Ssr::render(
+    #[test]
+    fn server_data_is_replaced_on_each_render() {
+        let mut runtime = Runtime::new();
+        let source = "var SSR = { x: () => SERVER_DATA.page.title };";
+        for title in ["first", "second", "third"] {
+            let data = format!(r#"{{"page": {{"title": "{title}"}}}}"#);
+            assert_eq!(
+                runtime.render("", source, Some(&data), None).unwrap(),
+                title
+            );
+        }
+    }
+
+    #[test]
+    fn globals_do_not_leak_between_renders_of_the_same_bundle() {
+        let mut runtime = Runtime::new();
+        let source = r#"
+            var moduleCache = globalThis.moduleCache || (globalThis.moduleCache = []);
+            var SSR = { x: () => {
+                moduleCache.push(SERVER_DATA.user);
+                return moduleCache.join(",");
+            } };"#;
+
+        for user in ["alice", "bob", "carol"] {
+            let data = format!(r#"{{"user": "{user}"}}"#);
+            assert_eq!(runtime.render("", source, Some(&data), None).unwrap(), user);
+        }
+    }
+
+    #[test]
+    fn prelude_state_does_not_leak_between_renders() {
+        let mut runtime = Runtime::new();
+        let prelude = "var polyfillCalls = (globalThis.polyfillCalls || 0) + 1;";
+        let source = "var SSR = { x: () => String(polyfillCalls) };";
+        for _ in 0..3 {
+            assert_eq!(runtime.render(prelude, source, None, None).unwrap(), "1");
+        }
+    }
+
+    #[test]
+    fn bundles_do_not_share_globals() {
+        let mut runtime = Runtime::new();
+        let first = "var SSR = { x: () => { globalThis.leak = 'first'; return 'a'; } };";
+        let second = "var SSR = { x: () => typeof globalThis.leak };";
+        assert_eq!(runtime.render("", first, None, None).unwrap(), "a");
+        assert_eq!(runtime.render("", second, None, None).unwrap(), "undefined");
+    }
+
+    #[test]
+    fn failed_render_does_not_affect_the_next_render() {
+        let mut runtime = Runtime::new();
+        let source = r#"
+            var SSR = { x: () => {
+                globalThis.partial = 'left behind';
+                if (SERVER_DATA.fail) throw new Error('boom');
+                return typeof globalThis.previous + ':' + (globalThis.previous = 'set');
+            } };"#;
+
+        assert!(runtime
+            .render("", source, Some(r#"{"fail": true}"#), None)
+            .is_err());
+        assert_eq!(
+            runtime
+                .render("", source, Some(r#"{"fail": false}"#), None)
+                .unwrap(),
+            "undefined:set"
+        );
+    }
+
+    #[test]
+    fn timeout_terminates_and_runtime_recovers() {
+        let mut runtime = Runtime::new();
+        let source =
+            "var SSR = { x: () => { if (SERVER_DATA.spin) { while (true) {} } return 'ok'; } };";
+
+        let start = Instant::now();
+        let result = runtime.render(
+            "",
+            source,
+            Some(r#"{"spin": true}"#),
+            Some(Duration::from_millis(200)),
+        );
+        assert_eq!(
+            result,
+            Err(Error::Timeout("Function execution timed out".into()))
+        );
+        assert!(start.elapsed() < Duration::from_secs(1));
+
+        let result = runtime.render(
+            "",
+            source,
+            Some(r#"{"spin": false}"#),
+            Some(Duration::from_millis(200)),
+        );
+        assert_eq!(result.unwrap(), "ok");
+    }
+
+    #[test]
+    fn timeout_during_bundle_evaluation() {
+        let result = Runtime::new().render(
+            "",
+            "while (true) {}; var SSR = {};",
+            None,
+            Some(Duration::from_millis(100)),
+        );
+        assert_eq!(
+            result,
+            Err(Error::Timeout("Function execution timed out".into()))
+        );
+    }
+
+    #[test]
+    fn concurrent_renders_on_separate_threads() {
+        let source = "var SSR = { x: () => SERVER_DATA.id };";
+        let handles = (0..8)
+            .map(|id| {
+                std::thread::spawn(move || {
+                    (0..50)
+                        .map(|_| {
+                            crate::render(
+                                "",
+                                source,
+                                Some(&format!(r#"{{"id": "{id}"}}"#)),
+                                Some(Duration::from_secs(5)),
+                            )
+                            .unwrap()
+                        })
+                        .all(|rendered| rendered == id.to_string())
+                })
+            })
+            .collect::<Vec<_>>();
+        assert!(handles.into_iter().all(|handle| handle.join().unwrap()));
+    }
+
+    #[test]
+    fn test_log_to_stdout() {
+        let stdout = Arc::new(Mutex::new(Vec::new()));
+        let result = Runtime::with_writer(stdout.clone()).render(
+            "",
             r##"
                 var SSR = {
                     x: () => {
@@ -470,9 +644,8 @@ mod tests {
                         return "<html></html>"
                     }
                 };"##,
-            "SSR",
             None,
-            stdout.clone(),
+            None,
         );
 
         let result_vector = stdout.lock().unwrap();
@@ -483,7 +656,7 @@ mod tests {
             "  [SSR] [log] test log {\"answer\":42,\"nested\":{\"ready\":true}}\n"
         );
         assert_eq!(
-            Ssr::render_console_line(
+            Runtime::render_console_line(
                 "log",
                 &[
                     ("test log".to_string(), false),
@@ -500,7 +673,7 @@ mod tests {
         // More context:
         // https://github.com/denoland/rusty_v8/issues/1444
         // https://github.com/denoland/rusty_v8/pull/603
-        let js = Ssr::new(
+        let result = render(
             r##"
                 var SSR = {
                     x: () => {
@@ -509,11 +682,8 @@ mod tests {
                         });
                         return value;
                     }
-                };"##
-                .to_string(),
-            "SSR",
+                };"##,
         );
-        let result = js.render_to_string(None);
 
         assert_eq!(result, Ok("[object Intl.DateTimeFormat]".to_string()))
     }
