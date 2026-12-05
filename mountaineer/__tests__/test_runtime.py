@@ -13,7 +13,7 @@ from mountaineer.frontend import (
     write_build_metadata,
 )
 from mountaineer.paths import ManagedViewPath
-from mountaineer.render import RenderNull
+from mountaineer.render import LinkAttribute, Metadata, RenderNull
 from mountaineer.runtime import RuntimePayload, ServerConfig, set_runtime_payload
 
 
@@ -141,3 +141,111 @@ def test_build_metadata_hashes_final_static_assets(tmp_path: Path):
         (view_root.get_managed_metadata_dir() / "metadata.json").read_text()
     )
     assert set(metadata.static_artifact_shas) == {"app_main.css", "home.js"}
+
+
+def build_stylesheets(view_root: ManagedViewPath, sources: list[str]) -> None:
+    """
+    Lay out source stylesheets and their compiled copies the way `mountaineer
+    build` does, then record the build metadata.
+    """
+    static_dir = view_root.get_managed_static_dir()
+    for source in sources:
+        path = view_root / source
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("body {}")
+        compiled = source.removesuffix(".css").replace("/", "_") + ".css"
+        (static_dir / compiled).write_text(f"/* {source} */")
+    write_build_metadata(view_root)
+
+
+def test_build_metadata_records_compiled_stylesheets(tmp_path: Path):
+    view_root = ManagedViewPath.from_view_root(tmp_path / "views")
+    view_root.mkdir()
+    build_stylesheets(view_root, ["app/main.css", "admin/theme.css"])
+    # Dependencies are never compiled, so they are not linked
+    (view_root / "node_modules" / "pkg").mkdir(parents=True)
+    (view_root / "node_modules" / "pkg" / "index.css").write_text("body {}")
+    write_build_metadata(view_root)
+
+    metadata = BuildMetadata.model_validate_json(
+        (view_root.get_managed_metadata_dir() / "metadata.json").read_text()
+    )
+    assert metadata.stylesheets == ["admin_theme.css", "app_main.css"]
+
+
+def test_build_metadata_from_older_builds_has_no_stylesheets():
+    metadata = BuildMetadata.model_validate_json('{"static_artifact_shas": {}}')
+    assert metadata.stylesheets == []
+
+
+@pytest.mark.asyncio
+async def test_production_pages_link_compiled_stylesheets(tmp_path: Path):
+    view_root = ManagedViewPath.from_view_root(tmp_path / "views")
+    page = view_root / "home" / "page.tsx"
+    page.parent.mkdir(parents=True)
+    page.write_text("export default function Home() {}")
+    build_stylesheets(view_root, ["app/main.css", "admin/theme.css"])
+
+    set_runtime_payload(runtime_payload("production"))
+    try:
+        app = AppController(
+            view_root=view_root,
+            global_metadata=Metadata(
+                links=[
+                    LinkAttribute(rel="preconnect", href="https://fonts.example.com"),
+                    # Listed by hand, as apps had to before; still linked only once
+                    LinkAttribute(rel="stylesheet", href="/static/app_main.css"),
+                ]
+            ),
+        )
+        with patch(
+            "mountaineer.app.render_ssr_async",
+            AsyncMock(return_value="<main>Home</main>"),
+        ):
+            response = await app.compile_html_async(
+                "server bundle",
+                RenderNull(),
+                {"RuntimeController": RenderNull()},
+                external_client_imports=["/static/runtime_controller.js"],
+            )
+    finally:
+        set_runtime_payload(None)
+
+    html = bytes(response.body).decode()
+    head = html[: html.index("</head>")]
+    shas = app.get_build_metadata().static_artifact_shas
+    admin = f'href="/static/admin_theme.css?sha={shas["admin_theme.css"]}"'
+    main = f'href="/static/app_main.css?sha={shas["app_main.css"]}"'
+    assert head.count(admin) == 1
+    assert head.count(main) == 1
+    assert head.index("fonts.example.com") < head.index(admin) < head.index(main)
+
+
+@pytest.mark.asyncio
+async def test_production_pages_without_global_metadata_link_stylesheets(
+    tmp_path: Path,
+):
+    view_root = ManagedViewPath.from_view_root(tmp_path / "views")
+    page = view_root / "home" / "page.tsx"
+    page.parent.mkdir(parents=True)
+    page.write_text("export default function Home() {}")
+    build_stylesheets(view_root, ["app/main.css"])
+
+    set_runtime_payload(runtime_payload("production"))
+    try:
+        app = AppController(view_root=view_root)
+        with patch(
+            "mountaineer.app.render_ssr_async",
+            AsyncMock(return_value="<main>Home</main>"),
+        ):
+            response = await app.compile_html_async(
+                "server bundle",
+                RenderNull(),
+                {"RuntimeController": RenderNull()},
+                external_client_imports=["/static/runtime_controller.js"],
+            )
+    finally:
+        set_runtime_payload(None)
+
+    html = bytes(response.body).decode()
+    assert '<link rel="stylesheet" href="/static/app_main.css?sha=' in html

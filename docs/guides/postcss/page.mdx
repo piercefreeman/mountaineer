@@ -27,14 +27,8 @@ module.exports = {
 @tailwind utilities;
 ```
 
-During development Vite serves the stylesheet directly. Production builds emit
-`views/app/main.css` as `/static/app_main.css`, which can be added to global metadata:
-
-```python
-controller = AppController(
-    config=AppConfig(),
-    global_metadata=Metadata(
-        links=[LinkAttribute(rel="stylesheet", href="/static/app_main.css")]
-    ),
-)
-```
+Mountaineer links every `.css` file under `views/` into every page, so there is
+nothing to add to your metadata. During development Vite serves the stylesheets
+directly. Production builds compile each one on its own, so `views/app/main.css`
+becomes `/static/app_main.css`. Pages link them in path order, the same order in both
+modes.

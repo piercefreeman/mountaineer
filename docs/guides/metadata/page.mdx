@@ -108,14 +108,17 @@ def render() -> MyRender:
 
 ## Global Metadata
 
-For metadata that you know should appear on every page (like stylesheets or global
-scripts), you can add a metadata tag to your app controller:
+For metadata that you know should appear on every page (like external stylesheets
+or global scripts), you can add a metadata tag to your app controller:
 
 ```python
 controller = AppController(
     global_metadata=Metadata(
-        links=[LinkAttribute(rel="stylesheet", href="/static/main.css")],
+        links=[LinkAttribute(rel="stylesheet", href="https://example.com/fonts.css")],
         scripts=[ScriptAttribute(src="https://example.com/app.js", defer=True)],
     ),
 )
 ```
+
+Stylesheets in your `views/` directory don't need to be listed here. Mountaineer links
+every one of them into every page, after the links in your metadata.

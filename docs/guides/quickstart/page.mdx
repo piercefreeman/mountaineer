@@ -146,17 +146,11 @@ Now that we've newly created this controller, we wire it up to the application. 
 
 ```python title="my_webapp/app.py"
 from mountaineer.app import AppController
-from mountaineer.render import LinkAttribute, Metadata
 
 from my_webapp.config import AppConfig
 from my_webapp.controllers.home import HomeController
 
-controller = AppController(
-    config=AppConfig(),
-    global_metadata=Metadata(
-        links=[LinkAttribute(rel="stylesheet", href="/static/app_main.css")]
-    ),
-)
+controller = AppController(config=AppConfig())
 
 controller.register(HomeController())
 ```

@@ -9,6 +9,7 @@ from pathlib import Path
 from re import match as re_match
 from time import monotonic_ns
 from typing import Any, Callable, Type, cast
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError as RequestValidationErrorRaw
@@ -41,7 +42,7 @@ from mountaineer.graph.app_graph import AppGraph, ControllerDefinition, Controll
 from mountaineer.logging import LOGGER, debug_log_artifact
 from mountaineer.paths import ManagedViewPath, resolve_package_path
 from mountaineer.plugin import MountaineerPlugin
-from mountaineer.render import Metadata, RenderBase, RenderNull
+from mountaineer.render import LinkAttribute, Metadata, RenderBase, RenderNull
 from mountaineer.runtime import get_runtime_payload
 from mountaineer.ssr import render_ssr_async, render_ssr_blocking
 
@@ -636,25 +637,41 @@ class AppController:
         else:
             metadata = self.global_metadata
 
+        # Every stylesheet in the view root is linked into every page. In development
+        # Vite serves the sources directly, so links to their compiled /static/ copies
+        # are swapped for the Vite ones. In production we link the compiled copies the
+        # build recorded, in the same order.
         runtime_payload = get_runtime_payload()
+        build_metadata = self.get_build_metadata()
         dev_stylesheets: list[tuple[str, str]] = []
-        if metadata and runtime_payload and runtime_payload.dev_server_origin:
-            metadata = metadata.model_copy(
-                update={
-                    "links": [
-                        link
-                        for link in metadata.links
-                        if link.rel != "stylesheet"
-                        or not link.href.startswith("/static/")
-                    ]
-                }
-            )
         if runtime_payload and runtime_payload.dev_server_origin:
+            if metadata:
+                metadata = metadata.model_copy(
+                    update={
+                        "links": [
+                            link
+                            for link in metadata.links
+                            if link.rel != "stylesheet"
+                            or not link.href.startswith("/static/")
+                        ]
+                    }
+                )
             dev_stylesheets = vite_stylesheets(self._view_root)
+        elif build_metadata and build_metadata.stylesheets:
+            built_hrefs = [f"/static/{name}" for name in build_metadata.stylesheets]
+            existing_links = metadata.links if metadata else []
+            links = [
+                link
+                for link in existing_links
+                if link.rel != "stylesheet"
+                or urlparse(link.href).path not in built_hrefs
+            ]
+            links.extend(
+                LinkAttribute(rel="stylesheet", href=href) for href in built_hrefs
+            )
+            metadata = (metadata or Metadata()).model_copy(update={"links": links})
         header_tags = (
-            metadata.build_header(build_metadata=self.get_build_metadata())
-            if metadata
-            else []
+            metadata.build_header(build_metadata=build_metadata) if metadata else []
         )
         header_tags.extend(
             f'<link rel="stylesheet" href="{escape(href, quote=True)}" '
