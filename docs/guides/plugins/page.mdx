@@ -320,7 +320,7 @@ Use `controller.register(plugin)` instead of manually looping over `plugin.contr
 
 ### 3. **Include Plugin Assets**
 
-If your plugin includes CSS or other static assets, make sure to include them in your app's metadata:
+Your app's own stylesheets are linked automatically. If your plugin includes CSS or other static assets, include them in your app's metadata:
 
 ```python title="my_app/app.py"
 from mountaineer.render import LinkAttribute, Metadata
@@ -329,7 +329,6 @@ controller = AppController(
     config=AppConfig(),
     global_metadata=Metadata(
         links=[
-            LinkAttribute(rel="stylesheet", href="/static/app_main.css"),
             LinkAttribute(
                 rel="stylesheet",
                 href="/static_plugins/my-awesome-plugin/plugin_main.css",
