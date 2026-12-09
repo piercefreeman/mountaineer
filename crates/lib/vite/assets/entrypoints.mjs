@@ -1,11 +1,16 @@
+import { readFileSync } from "node:fs";
+
 const ENTRY_PREFIX = "virtual:mountaineer-entry:";
 const RESOLVED_ENTRY_PREFIX = `\0${ENTRY_PREFIX}`;
-// Dev hydration cannot `import("@id/react")` directly: react is aliased to an
-// absolute file, so bare-id URL requests bypass the dep optimizer and answer
-// 504 Outdated Optimize Dep. Routing the imports through a virtual module lets
-// import-analysis rewrite them to the optimized deps with the current hash.
-const DEV_RUNTIME_ID = "virtual:mountaineer-dev-runtime";
-const RESOLVED_DEV_RUNTIME_ID = `\0${DEV_RUNTIME_ID}`;
+// Every page entry imports the router through one virtual module, so a build
+// emits it as a single shared chunk and all pages talk to the same instance.
+// Development hydration also goes through it: `import("@id/react")` would
+// bypass the dep optimizer (react is aliased to an absolute file) and answer
+// 504 Outdated Optimize Dep, while imports inside a virtual module are rewritten
+// to the optimized deps with the current hash.
+const ROUTER_ID = "virtual:mountaineer-router";
+const RESOLVED_ROUTER_ID = `\0${ROUTER_ID}`;
+const ROUTER_SOURCE = new URL("./mountaineer-router.mjs", import.meta.url);
 
 export function entrypointInputs(entrypoints) {
   return Object.fromEntries(
@@ -21,13 +26,13 @@ export function mountaineerEntrypoints(entrypoints, target) {
     name: "mountaineer:entrypoints",
     enforce: "pre",
     resolveId(source) {
-      if (source.startsWith(ENTRY_PREFIX) || source === DEV_RUNTIME_ID) {
+      if (source.startsWith(ENTRY_PREFIX) || source === ROUTER_ID) {
         return `\0${source}`;
       }
     },
     load(id) {
-      if (id === RESOLVED_DEV_RUNTIME_ID) {
-        return devRuntimeSource();
+      if (id === RESOLVED_ROUTER_ID) {
+        return readFileSync(ROUTER_SOURCE, "utf8");
       }
       if (!id.startsWith(RESOLVED_ENTRY_PREFIX)) {
         return;
@@ -45,36 +50,25 @@ export function mountaineerEntrypoints(entrypoints, target) {
 }
 
 export function developmentClientSource(views, styles, base) {
+  // Navigations import this module again for each new page, so the refresh
+  // preamble only runs for the first one.
   return `
 import "${base}@vite/client";
 import RefreshRuntime from "${base}@react-refresh";
-RefreshRuntime.injectIntoGlobalHook(window);
-window.$RefreshReg$ = () => {};
-window.$RefreshSig$ = () => (type) => type;
-window.__vite_plugin_react_preamble_installed__ = true;
+if (!window.__vite_plugin_react_preamble_installed__) {
+  RefreshRuntime.injectIntoGlobalHook(window);
+  window.$RefreshReg$ = () => {};
+  window.$RefreshSig$ = () => (type) => type;
+  window.__vite_plugin_react_preamble_installed__ = true;
+}
 await Promise.all(${JSON.stringify(styles)}.map((source) => import(source)));
-const { React, hydrateRoot } = await import("${base}@id/${DEV_RUNTIME_ID}");
-const components = await Promise.all(
+const { mount, getRouter } = await import("${base}@id/${ROUTER_ID}");
+const modules = await Promise.all(
   ${JSON.stringify(views)}.map((source) => import(source)),
 );
-let element = null;
-for (const module of components.reverse()) {
-  element = React.createElement(module.default, null, element);
-}
-const root = document.getElementById("root");
-if (!root) throw new Error("Mountaineer root element is missing");
-hydrateRoot(root, element);
-`;
-}
-
-function devRuntimeSource() {
-  return `
-import * as ReactModule from "react";
-import * as ReactDOMClient from "react-dom/client";
-export const React = ReactModule.default ?? ReactModule;
-export const hydrateRoot =
-  ReactDOMClient.hydrateRoot ??
-  (ReactDOMClient.default ?? ReactDOMClient).hydrateRoot;
+export const components = modules.map((module) => module.default);
+mount(components);
+export const router = getRouter();
 `;
 }
 
@@ -87,17 +81,11 @@ function clientSource(views) {
     .join("\n");
   const components = views.map((_, index) => `Component${index}`).join(", ");
   return `
-import React from "react";
-import { hydrateRoot } from "react-dom/client";
+import { mount, getRouter } from "${ROUTER_ID}";
 ${imports}
-const components = [${components}];
-let element = null;
-for (const Component of components.reverse()) {
-  element = React.createElement(Component, null, element);
-}
-const root = document.getElementById("root");
-if (!root) throw new Error("Mountaineer root element is missing");
-hydrateRoot(root, element);
+export const components = [${components}];
+mount(components);
+export const router = getRouter();
 `;
 }
 

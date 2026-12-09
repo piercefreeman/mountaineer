@@ -33,6 +33,7 @@ const FRONTEND_TOOLCHAIN_PACKAGE_JSON: &str = r#"{
 const VITE_CONFIG: &str = include_str!("../assets/vite.config.mjs");
 const ENTRYPOINTS: &str = include_str!("../assets/entrypoints.mjs");
 const USE_CLIENT: &str = include_str!("../assets/use-client.mjs");
+const ROUTER: &str = include_str!("../assets/router.mjs");
 
 /// Error returned by the Vite component.
 #[derive(Debug, thiserror::Error)]
@@ -443,6 +444,7 @@ fn write_config(directory: &TempDir, config: Config<'_>) -> Result<()> {
         directory.path().join("mountaineer-use-client.mjs"),
         USE_CLIENT,
     )?;
+    fs::write(directory.path().join("mountaineer-router.mjs"), ROUTER)?;
     fs::write(
         directory.path().join("mountaineer-vite.config.mjs"),
         format!(

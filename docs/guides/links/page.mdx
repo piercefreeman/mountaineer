@@ -69,3 +69,54 @@ const href = serverState.linkGenerator.searchController({
 
 // /search?query=mountaineer&tags=docs&tags=plugins
 ```
+
+## Client-side navigation
+
+Clicking a link to another page of your app doesn't load a new document. Every page bundle shares one client router, which:
+
+- fetches the next page's render data as JSON from the same URL,
+- loads that page's bundle,
+- and re-renders the existing React tree.
+
+Layouts that both pages render stay mounted. Their local state, effects and running processes carry over, and they pick up the render data the server sent for the new page. Only the components below them are swapped. Back and forward work the same way, and scroll positions are restored.
+
+The router only handles same-origin `<a href>` links. Links with a `target`, a `download` attribute, `rel="external"`, or a modifier key held down are left to the browser. Opt a single link out with `data-mountaineer-reload`:
+
+```tsx
+<a href="/logout" data-mountaineer-reload>Log out</a>
+```
+
+The router also falls back to a full page load when a page can't be shown in place, for example:
+
+- the server answers with an error or a non-page response,
+- the page belongs to a plugin with its own bundle,
+- the server was redeployed with a new build.
+
+Hovering or focusing a link prefetches its page, so most clicks render without waiting on the network. Add `data-mountaineer-prefetch="false"` to a link whose `render()` shouldn't run until the user actually clicks it.
+
+### Navigating from code
+
+`navigate()` goes through the same router. Because the current page stays on screen until you call it, you can finish an exit animation first:
+
+```tsx
+import { navigate } from "../.mountaineer";
+
+const onSubmit = async () => {
+  await playLiftOff();
+  await navigate(serverState.linkGenerator.briefController({}));
+};
+```
+
+`navigate(url, { replace: true })` replaces the current history entry. `prefetch(url)` warms a page ahead of time.
+
+### View transitions
+
+Navigations can run inside the browser's [View Transitions API](https://developer.mozilla.org/en-US/docs/Web/API/View_Transition_API). Turn it on for every navigation with `configureRouter`, or for a single link with `data-mountaineer-view-transition`:
+
+```tsx
+import { configureRouter } from "../.mountaineer";
+
+configureRouter({ viewTransitions: true });
+```
+
+Elements with a matching `view-transition-name` on both pages, such as a sidebar's active highlight, then morph from one position to the other. Browsers without the API swap the page immediately.

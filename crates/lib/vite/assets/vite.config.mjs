@@ -163,6 +163,9 @@ export default defineConfig({
         sourcemap: "hidden",
         rolldownOptions: {
           input: entrypointInputs(clientBuild.entrypoints),
+          // The client router reads each page bundle's exported components
+          // when it navigates to that page, so entry exports must survive.
+          preserveEntrySignatures: "exports-only",
           output: {
             entryFileNames: "[name].js",
             chunkFileNames: "[name]-[hash].js",

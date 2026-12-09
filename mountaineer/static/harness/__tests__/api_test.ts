@@ -2,6 +2,9 @@ import {
   __getLink,
   __request,
   applySideEffect,
+  configureRouter,
+  navigate,
+  subscribeServerData,
   convertToUrlString,
   FetchErrorBase,
   handleOutputFormat,
@@ -476,6 +479,77 @@ describe("ServerURLSearchParams", () => {
       params.append("a", "hello world");
       params.append("b", "1+2=3");
       expect(params.toString()).toBe("a=hello%20world&b=1%2B2%3D3");
+    });
+  });
+});
+
+describe("client router helpers", () => {
+  const listeners = new Map<string, Set<(event: any) => void>>();
+  const fakeWindow: any = {
+    addEventListener: (name: string, listener: (event: any) => void) => {
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name)!.add(listener);
+    },
+    removeEventListener: (name: string, listener: (event: any) => void) => {
+      listeners.get(name)?.delete(listener);
+    },
+    location: { assign: jest.fn(), replace: jest.fn() },
+  };
+  const dispatch = (name: string, detail: unknown) =>
+    listeners.get(name)?.forEach((listener) => listener({ detail }));
+
+  beforeEach(() => {
+    (global as any).window = fakeWindow;
+    listeners.clear();
+    delete fakeWindow.__MOUNTAINEER_ROUTER__;
+    delete fakeWindow.__MOUNTAINEER_ROUTER_OPTIONS__;
+    fakeWindow.location.assign.mockClear();
+    fakeWindow.location.replace.mockClear();
+  });
+
+  afterAll(() => {
+    delete (global as any).window;
+  });
+
+  it("delivers only the subscribed controller's render data", () => {
+    const received: unknown[] = [];
+    const unsubscribe = subscribeServerData("Layout", (value) =>
+      received.push(value),
+    );
+
+    dispatch("mountaineer:server-data", { Layout: { a: 1 }, Page: { b: 2 } });
+    dispatch("mountaineer:server-data", { Page: { b: 3 } });
+    unsubscribe();
+    dispatch("mountaineer:server-data", { Layout: { a: 4 } });
+
+    expect(received).toEqual([{ a: 1 }]);
+  });
+
+  it("navigates through the router once it is running", async () => {
+    const router = { navigate: jest.fn(async () => {}), configure: jest.fn() };
+    fakeWindow.__MOUNTAINEER_ROUTER__ = router;
+
+    await navigate("/detail/1", { replace: true });
+
+    expect(router.navigate).toHaveBeenCalledWith("/detail/1", { replace: true });
+    expect(fakeWindow.location.assign).not.toHaveBeenCalled();
+  });
+
+  it("falls back to a full page load without a router", async () => {
+    await navigate("/detail/1");
+    await navigate("/detail/2", { replace: true });
+
+    expect(fakeWindow.location.assign).toHaveBeenCalledWith("/detail/1");
+    expect(fakeWindow.location.replace).toHaveBeenCalledWith("/detail/2");
+  });
+
+  it("keeps options set before the router starts", () => {
+    configureRouter({ viewTransitions: true });
+    configureRouter({ prefetch: false });
+
+    expect(fakeWindow.__MOUNTAINEER_ROUTER_OPTIONS__).toEqual({
+      viewTransitions: true,
+      prefetch: false,
     });
   });
 });

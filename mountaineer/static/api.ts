@@ -290,6 +290,104 @@ export function applySideEffect<
   };
 }
 
+/*
+ * Client-side navigation. Each page bundle shares one router that keeps the
+ * React tree mounted across page changes: layouts that both pages render stay
+ * mounted, and only the parts below them are swapped. Same-origin <a> clicks
+ * go through it automatically; these helpers are for navigating from code, such
+ * as after an exit animation finishes.
+ */
+
+export interface NavigateOptions {
+  // Replace the current history entry instead of adding one.
+  replace?: boolean;
+  // Scroll to the top (or to the URL's #fragment) once the page renders.
+  scroll?: boolean;
+  // Run the swap inside document.startViewTransition, where supported.
+  viewTransition?: boolean;
+}
+
+export interface RouterOptions {
+  // Use view transitions for every navigation, including link clicks.
+  viewTransitions?: boolean;
+  // Prefetch pages when a link is hovered or focused.
+  prefetch?: boolean;
+}
+
+interface MountaineerRouter {
+  navigate: (url: string, options?: NavigateOptions) => Promise<void>;
+  prefetch: (url: string) => void;
+  configure: (options: RouterOptions) => void;
+}
+
+const SERVER_DATA_EVENT = "mountaineer:server-data";
+
+const getRouter = (): MountaineerRouter | undefined =>
+  typeof window === "undefined"
+    ? undefined
+    : (window as any).__MOUNTAINEER_ROUTER__;
+
+export const navigate = async (
+  url: string,
+  options?: NavigateOptions,
+): Promise<void> => {
+  const router = getRouter();
+  if (!router) {
+    // Before hydration (or outside a Mountaineer page) fall back to a full load.
+    if (options?.replace) {
+      window.location.replace(url);
+    } else {
+      window.location.assign(url);
+    }
+    return;
+  }
+  await router.navigate(url, options);
+};
+
+export const prefetch = (url: string) => {
+  getRouter()?.prefetch(url);
+};
+
+export const configureRouter = (options: RouterOptions) => {
+  /*
+   * Safe to call at a module's top level: options set before the router starts
+   * are picked up when it does.
+   */
+  if (typeof window === "undefined") {
+    return;
+  }
+  const router = getRouter();
+  if (router) {
+    router.configure(options);
+  } else {
+    (window as any).__MOUNTAINEER_ROUTER_OPTIONS__ = {
+      ...(window as any).__MOUNTAINEER_ROUTER_OPTIONS__,
+      ...options,
+    };
+  }
+};
+
+export const subscribeServerData = <T>(
+  key: string,
+  listener: (value: T) => void,
+): (() => void) => {
+  /*
+   * Notifies the listener when a navigation brings new render data for a
+   * controller that stays mounted, like a layout shared by both pages.
+   */
+  if (typeof window === "undefined") {
+    return () => {};
+  }
+  const handler = (event: Event) => {
+    const data = (event as CustomEvent<Record<string, unknown>>).detail;
+    if (data && key in data) {
+      listener(data[key] as T);
+    }
+  };
+  window.addEventListener(SERVER_DATA_EVENT, handler);
+  return () => window.removeEventListener(SERVER_DATA_EVENT, handler);
+};
+
 interface GetLinkParams {
   rawUrl: string;
   queryParameters: Record<string, UrlParam>;
