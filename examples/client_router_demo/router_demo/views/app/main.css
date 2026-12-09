@@ -1,0 +1,50 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 220ms;
+}
+
+::view-transition-group(nav-pill),
+::view-transition-group(peak-active),
+::view-transition-group(peak-hero) {
+  animation-duration: 320ms;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes flash {
+  from {
+    background-color: rgb(253 230 138);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+.flash {
+  animation: flash 900ms ease-out;
+}
+
+@keyframes progress {
+  from {
+    transform: scaleX(0.05);
+  }
+  to {
+    transform: scaleX(0.85);
+  }
+}
+
+.progress {
+  transform-origin: left;
+  animation: progress 1.2s cubic-bezier(0.1, 0.7, 0.2, 1) forwards;
+}
+
+.leaving {
+  transition:
+    opacity 280ms ease,
+    transform 280ms ease;
+  opacity: 0;
+  transform: translateY(-12px) scale(0.98);
+}

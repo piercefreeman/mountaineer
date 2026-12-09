@@ -1,0 +1,6 @@
+node_modules/
+.mountaineer/
+.venv/
+uv.lock
+*.out
+*.out.map
