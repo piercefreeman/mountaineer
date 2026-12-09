@@ -14,6 +14,18 @@
   animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* Named elements become layers stacked in the old page's order, so a moving
+   highlight can land on top of its own label. Pin the order instead: the
+   highlights above the page, and every label above the highlights. */
+::view-transition-group(nav-pill),
+::view-transition-group(peak-active) {
+  z-index: 1;
+}
+
+::view-transition-group(*.label) {
+  z-index: 2;
+}
+
 @keyframes flash {
   from {
     background-color: rgb(253 230 138);

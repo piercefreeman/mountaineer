@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { formatMeters } from "../../format";
 import { useServer } from "./.mountaineer";
 
 const PeakPage = () => {
@@ -34,7 +35,7 @@ const PeakPage = () => {
         </p>
         <h1 className="mt-1 text-5xl font-bold tracking-tight">{peak.name}</h1>
         <p className="mt-3 font-mono text-2xl">
-          {peak.elevation_m.toLocaleString()} m
+          {formatMeters(peak.elevation_m)} m
         </p>
       </div>
 

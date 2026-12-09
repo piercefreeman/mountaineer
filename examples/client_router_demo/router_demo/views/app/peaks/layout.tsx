@@ -43,17 +43,27 @@ const PeaksLayout = ({ children }: { children: ReactNode }) => {
                       style={{ viewTransitionName: "peak-active" }}
                     />
                   )}
+                  {/* Its own transition layer, drawn above the moving
+                      highlight (see main.css). */}
                   <span
-                    className="relative h-2.5 w-2.5 rounded-full"
-                    style={{ background: `hsl(${peak.hue} 70% 50%)` }}
-                  />
-                  <span
-                    className={`relative ${active ? "font-semibold" : "text-stone-600"}`}
+                    className="relative flex flex-1 items-center gap-2"
+                    style={{
+                      viewTransitionName: `peak-row-${peak.slug}`,
+                      viewTransitionClass: "label",
+                    }}
                   >
-                    {peak.name}
-                  </span>
-                  <span className="relative ml-auto font-mono text-xs text-stone-400">
-                    {peak.elevation_m}
+                    <span
+                      className="h-2.5 w-2.5 rounded-full"
+                      style={{ background: `hsl(${peak.hue} 70% 50%)` }}
+                    />
+                    <span
+                      className={active ? "font-semibold" : "text-stone-600"}
+                    >
+                      {peak.name}
+                    </span>
+                    <span className="ml-auto font-mono text-xs text-stone-400">
+                      {peak.elevation_m}
+                    </span>
                   </span>
                 </a>
               </li>

@@ -120,3 +120,21 @@ configureRouter({ viewTransitions: true });
 ```
 
 Elements with a matching `view-transition-name` on both pages, such as a sidebar's active highlight, then morph from one position to the other. Browsers without the API swap the page immediately.
+
+Each named element is drawn as its own layer above the rest of the page while the transition runs. A highlight that sits behind text, like an active-tab pill, will cover that text until the transition ends. To keep the text visible, name the text too and stack it above the highlight:
+
+```css
+::view-transition-group(nav-pill) {
+  z-index: 1;
+}
+
+::view-transition-group(*.label) {
+  z-index: 2;
+}
+```
+
+```tsx
+<span style={{ viewTransitionName: "nav-label-home", viewTransitionClass: "label" }}>
+  Home
+</span>
+```

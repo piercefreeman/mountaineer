@@ -130,8 +130,14 @@ const Layout = ({ children }: { children: ReactNode }) => {
                       style={{ viewTransitionName: "nav-pill" }}
                     />
                   )}
+                  {/* Its own transition layer, drawn above the moving pill
+                      (see main.css), so the text never disappears under it. */}
                   <span
                     className={`relative ${active ? "text-white" : "text-stone-600"}`}
+                    style={{
+                      viewTransitionName: `nav-label-${item.label.toLowerCase()}`,
+                      viewTransitionClass: "label",
+                    }}
                   >
                     {item.label}
                   </span>

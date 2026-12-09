@@ -1,4 +1,5 @@
 import React from "react";
+import { formatMeters } from "../../format";
 import { useServer } from "./.mountaineer";
 
 const PeaksOverview = () => {
@@ -26,7 +27,7 @@ const PeaksOverview = () => {
         <div className="rounded-xl border border-stone-200 bg-white p-4">
           <p className="text-xs text-stone-500">Combined elevation</p>
           <p className="mt-1 font-mono text-xl">
-            {serverState.total_elevation_m.toLocaleString()} m
+            {formatMeters(serverState.total_elevation_m)} m
           </p>
         </div>
       </div>
