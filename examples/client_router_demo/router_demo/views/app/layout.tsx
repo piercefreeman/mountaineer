@@ -104,6 +104,20 @@ const Layout = ({ children }: { children: ReactNode }) => {
   const [viewTransitions, setViewTransitions] = useState(false);
   const [prefetch, setPrefetch] = useState(true);
 
+  // Saved so a full page load (Hard reload, Log out) keeps the options.
+  const setOption = (name: "viewTransitions" | "prefetch", value: boolean) => {
+    (name === "viewTransitions" ? setViewTransitions : setPrefetch)(value);
+    configureRouter({ [name]: value });
+    localStorage.setItem(`basecamp:${name}`, String(value));
+  };
+
+  useEffect(() => {
+    for (const name of ["viewTransitions", "prefetch"] as const) {
+      const saved = localStorage.getItem(`basecamp:${name}`);
+      if (saved !== null) setOption(name, saved === "true");
+    }
+  }, []);
+
   return (
     <div className="min-h-screen bg-stone-100 text-stone-900">
       {stats.pending && (
@@ -224,19 +238,13 @@ const Layout = ({ children }: { children: ReactNode }) => {
               label="View transitions"
               hint="Morph the nav pill and peak hero between pages"
               checked={viewTransitions}
-              onChange={(value) => {
-                setViewTransitions(value);
-                configureRouter({ viewTransitions: value });
-              }}
+              onChange={(value) => setOption("viewTransitions", value)}
             />
             <Toggle
               label="Prefetch on hover"
               hint="Peak pages take 400 ms on the server; prefetching hides it"
               checked={prefetch}
-              onChange={(value) => {
-                setPrefetch(value);
-                configureRouter({ prefetch: value });
-              }}
+              onChange={(value) => setOption("prefetch", value)}
             />
           </section>
 
