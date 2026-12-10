@@ -107,14 +107,14 @@ class ControllerDefinition:
         chain.reverse()
         *layouts, view = chain
 
-        root = self.view_root.resolve()
-        view_path = view.view_path.resolve()
+        # Plain paths: before Python 3.12, resolve() on a ManagedViewPath
+        # returns one without the view root links its other methods rely on.
+        root = Path(self.view_root).resolve()
+        view_path = Path(view.view_path).resolve()
         view_folder = view_path.parent
         view_is_layout = isinstance(view.controller, LayoutControllerBase)
-        layouts_by_folder = {
-            layout.view_path.resolve().parent: layout.view_path.resolve()
-            for layout in layouts
-        }
+        layout_paths = [Path(layout.view_path).resolve() for layout in layouts]
+        layouts_by_folder = {path.parent: path for path in layout_paths}
 
         # Folders between the views root and the view, outermost first. The
         # root itself holds neither layouts nor error boundaries.
