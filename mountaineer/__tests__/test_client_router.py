@@ -7,26 +7,23 @@ import pytest
 
 from mountaineer.__tests__.fixtures import get_fixture_path
 
-ROUTER_SOURCE = (
-    Path(__file__).resolve().parents[2]
-    / "crates"
-    / "lib"
-    / "vite"
-    / "assets"
-    / "router.mjs"
-)
+ROOT = Path(__file__).resolve().parents[2]
+ROUTER_SOURCE = ROOT / "crates" / "lib" / "vite" / "assets" / "router.mjs"
+LOCATION_SOURCE = ROOT / "mountaineer" / "static" / "location.ts"
 
 
 @pytest.mark.integration_tests
 def test_client_router_keeps_layouts_mounted_across_navigation(tmp_path: Path):
     """
     Runs the client router that ships in every page bundle against a DOM, with
-    real React and page bundles shaped like the ones Mountaineer generates.
+    real React, page bundles shaped like the ones Mountaineer generates, and
+    the location hooks copied into every generated client.
 
     """
     project = tmp_path / "project"
     copytree(get_fixture_path("client_router_project"), project)
     copy(ROUTER_SOURCE, project / "router.mjs")
+    copy(LOCATION_SOURCE, project / "location.ts")
 
     env = dict(os.environ, CI="1")
     for command in (

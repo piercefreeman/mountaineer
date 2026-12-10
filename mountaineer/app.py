@@ -60,16 +60,28 @@ header that marks such a payload.
 """
 
 navigation_request: ContextVar[bool] = ContextVar(
-    "mountaineernavigation_request", default=False
+    "mountaineer_navigation_request", default=False
 )
+
+_request_scope: ContextVar[Scope | None] = ContextVar(
+    "mountaineer_request_scope", default=None
+)
+
+LOCATION_KEY = "$location"
+"""
+Key of the page location in SERVER_DATA. `$` can't appear in a Python class
+name, so it never collides with a controller's render data.
+
+"""
 
 
 class _NavigationRequestMiddleware:
     """
     Records whether the current request came from the client router, so page
-    routes can answer it with JSON. A middleware, rather than a Request
-    parameter on the route, leaves render() signatures untouched: FastAPI only
-    fills one Request parameter per route, and render() may declare its own.
+    routes can answer it with JSON, and keeps the request scope for the page
+    location sent to the client. A middleware, rather than a Request parameter
+    on the route, leaves render() signatures untouched: FastAPI only fills one
+    Request parameter per route, and render() may declare its own.
 
     """
 
@@ -85,9 +97,12 @@ class _NavigationRequestMiddleware:
             key == header and value == b"1" for key, value in scope["headers"]
         )
         token = navigation_request.set(is_navigation)
+        # Routing adds the matched path params to this same scope dict.
+        scope_token = _request_scope.set(scope)
         try:
             await self.app(scope, receive, send)
         finally:
+            _request_scope.reset(scope_token)
             navigation_request.reset(token)
 
 
@@ -579,13 +594,17 @@ class AppController:
             controller_definition,
             build_metadata=self.get_build_metadata(),
         )
+        location = self._page_location(controller_definition)
         if navigation_request.get():
-            return self._navigation_response(frontend, controller_output, render_output)
+            return self._navigation_response(
+                frontend, controller_output, render_output, location=location
+            )
 
         html = await self.compile_html_async(
             frontend.server_script,
             controller_output,
             render_output,
+            location=location,
             inline_client_script=frontend.client_script,
             external_client_imports=(
                 list(frontend.client_imports) if frontend.client_imports else None
@@ -601,6 +620,27 @@ class AppController:
         # on the header that picks between them.
         html.headers["Vary"] = NAVIGATION_HEADER
         return html
+
+    def _page_location(self, definition: ControllerDefinition) -> dict[str, Any] | None:
+        """
+        Where the page being rendered lives: its path, query string, URL pattern
+        and path params. Sent with the render data, so the client's location
+        hooks read the same values during server rendering, hydration and every
+        later navigation.
+
+        """
+        scope = _request_scope.get()
+        if scope is None:
+            return None
+        query = scope.get("query_string", b"").decode("latin-1")
+        return {
+            "pathname": scope["path"],
+            "search": f"?{query}" if query else "",
+            "route": definition.controller.url,
+            "params": {
+                key: str(value) for key, value in scope.get("path_params", {}).items()
+            },
+        }
 
     def _client_routes(self, definition: ControllerDefinition) -> list[str]:
         """
@@ -625,6 +665,8 @@ class AppController:
         frontend: FrontendEntry,
         page_metadata: RenderBase,
         all_render: dict[str, RenderBase],
+        *,
+        location: dict[str, Any] | None = None,
     ) -> JSONResponse:
         """
         Builds what the client router needs to show a page without loading a new
@@ -637,7 +679,9 @@ class AppController:
                 "Client-side navigation requires an external client bundle"
             )
 
-        header_str, server_data_json = self._prepare_html(page_metadata, all_render)
+        header_str, server_data_json = self._prepare_html(
+            page_metadata, all_render, location=location
+        )
         return JSONResponse(
             {
                 "head": header_str,
@@ -661,6 +705,7 @@ class AppController:
         external_client_imports: list[str] | None = None,
         sourcemap: str | None = None,
         client_routes: list[str] | None = None,
+        location: dict[str, Any] | None = None,
     ) -> HTMLResponse:
         """
         Compiles the HTML for a given page, with all the controller-returned
@@ -669,9 +714,12 @@ class AppController:
 
         :param client_routes: URL patterns of the pages the client router may
             open in place. Links to any other URL load a new document.
+        :param location: The page's location, read by the client's location hooks.
 
         """
-        header_str, server_data_json = self._prepare_html(page_metadata, all_render)
+        header_str, server_data_json = self._prepare_html(
+            page_metadata, all_render, location=location
+        )
         ssr_html = await render_ssr_async(
             server_script,
             server_data_json,
@@ -729,6 +777,8 @@ class AppController:
         self,
         page_metadata: RenderBase,
         all_render: dict[str, RenderBase],
+        *,
+        location: dict[str, Any] | None = None,
     ) -> tuple[str, str]:
         """
         Builds the page header and serializes the render data once, so the same JSON
@@ -770,12 +820,13 @@ class AppController:
         )
         header_str = "\n".join(header_tags)
 
-        server_data_json = json_dumps(
-            {
-                render_key: context.model_dump(mode="json")
-                for render_key, context in all_render.items()
-            }
-        )
+        server_data: dict[str, Any] = {
+            render_key: context.model_dump(mode="json")
+            for render_key, context in all_render.items()
+        }
+        if location is not None:
+            server_data[LOCATION_KEY] = location
+        server_data_json = json_dumps(server_data)
         return header_str, server_data_json
 
     def _assemble_html(

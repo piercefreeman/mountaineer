@@ -1,8 +1,11 @@
 import React, { ReactNode, useState } from "react";
+import { useLocation } from "../../.mountaineer";
 import { useServer } from "./.mountaineer";
 
 const PeaksLayout = ({ children }: { children: ReactNode }) => {
   const serverState = useServer();
+  // The page's path params, e.g. { slug: "k2" } on /peaks/{slug}.
+  const activeSlug = useLocation().params.slug ?? null;
   // Local state in a nested layout: it survives moving between peaks, and
   // resets only when you leave /peaks and this layout unmounts.
   const [filter, setFilter] = useState("");
@@ -18,7 +21,7 @@ const PeaksLayout = ({ children }: { children: ReactNode }) => {
       <div className="space-y-3">
         <a
           href="/peaks"
-          className={`block text-xs font-semibold uppercase tracking-wider ${serverState.active_slug === null ? "text-emerald-700" : "text-stone-400 hover:text-stone-700"}`}
+          className={`block text-xs font-semibold uppercase tracking-wider ${activeSlug === null ? "text-emerald-700" : "text-stone-400 hover:text-stone-700"}`}
         >
           All peaks
         </a>
@@ -30,7 +33,7 @@ const PeaksLayout = ({ children }: { children: ReactNode }) => {
         />
         <ul className="space-y-0.5">
           {peaks.map((peak) => {
-            const active = peak.slug === serverState.active_slug;
+            const active = peak.slug === activeSlug;
             return (
               <li key={peak.slug}>
                 <a

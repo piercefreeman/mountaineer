@@ -1,8 +1,11 @@
 // Stand-ins for a Mountaineer layout and two pages. They read and subscribe to
 // render data the same way generated useServer hooks do.
 import React, { useEffect, useState } from "react";
+import { useLocation, useNavigationPending } from "./location.ts";
 
 export const lifecycle = { layoutMounts: 0, layoutUnmounts: 0 };
+// Every layout render's own render data next to the location it saw.
+export const layoutRenders = [];
 
 const useServerData = (key) => {
   const [state, setState] = useState(window.SERVER_DATA[key]);
@@ -18,6 +21,9 @@ const useServerData = (key) => {
 
 export function Layout({ children }) {
   const data = useServerData("Layout");
+  const location = useLocation();
+  const pending = useNavigationPending();
+  layoutRenders.push([data.section, location.pathname]);
   const [clicks, setClicks] = useState(0);
   useEffect(() => {
     lifecycle.layoutMounts += 1;
@@ -32,6 +38,8 @@ export function Layout({ children }) {
       "nav",
       null,
       React.createElement("span", { id: "section" }, data.section),
+      React.createElement("span", { id: "location" }, location.pathname + location.search),
+      React.createElement("span", { id: "pending" }, String(pending)),
       React.createElement(
         "button",
         { id: "layout-clicks", onClick: () => setClicks((value) => value + 1) },
@@ -39,6 +47,11 @@ export function Layout({ children }) {
       ),
       React.createElement("a", { id: "to-home", href: "/" }, "Home"),
       React.createElement("a", { id: "to-detail", href: "/detail/7" }, "Detail"),
+      React.createElement(
+        "a",
+        { id: "to-notes", href: "/detail/9?tab=notes&tag=a&tag=b%20c" },
+        "Notes",
+      ),
       React.createElement(
         "a",
         { id: "to-reload", href: "/detail/8", "data-mountaineer-reload": "" },
@@ -57,5 +70,20 @@ export function Home() {
 
 export function Detail() {
   const data = useServerData("Detail");
-  return React.createElement("h1", { id: "page" }, `detail ${data.item_id}`);
+  const { params, route, searchParams } = useLocation();
+  return React.createElement(
+    React.Fragment,
+    null,
+    React.createElement("h1", { id: "page" }, `detail ${data.item_id}`),
+    React.createElement(
+      "span",
+      { id: "route" },
+      JSON.stringify({
+        route,
+        params,
+        tab: searchParams.get("tab"),
+        tags: searchParams.getAll("tag"),
+      }),
+    ),
+  );
 }

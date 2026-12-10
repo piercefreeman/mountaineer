@@ -1,12 +1,9 @@
 from datetime import datetime
 
-from fastapi import Request
-
 from mountaineer import LayoutControllerBase, RenderBase, sideeffect
 
 
 class RootLayoutRender(RenderBase):
-    current_path: str
     rendered_at: str
     render_count: int
     summits_logged: int
@@ -25,10 +22,9 @@ class RootLayoutController(LayoutControllerBase):
         self.render_count = 0
         self.summits_logged = 0
 
-    def render(self, request: Request) -> RootLayoutRender:
+    def render(self) -> RootLayoutRender:
         self.render_count += 1
         return RootLayoutRender(
-            current_path=request.url.path,
             rendered_at=datetime.now().strftime("%H:%M:%S.%f")[:-3],
             render_count=self.render_count,
             summits_logged=self.summits_logged,

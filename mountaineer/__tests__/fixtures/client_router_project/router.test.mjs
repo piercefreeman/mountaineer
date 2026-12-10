@@ -10,20 +10,44 @@ const pages = {
   "/": {
     bundle: new URL("./pages/home.mjs", import.meta.url).href,
     title: "Home",
+    route: "/",
     serverData: { Layout: { section: "front" }, Home: { greeting: "hello" } },
   },
   "/detail/7": {
     bundle: new URL("./pages/detail.mjs", import.meta.url).href,
     title: "Detail 7",
+    route: "/detail/{item_id}/",
     serverData: { Layout: { section: "items" }, Detail: { item_id: "7" } },
   },
+  "/detail/9": {
+    bundle: new URL("./pages/detail.mjs", import.meta.url).href,
+    title: "Detail 9",
+    route: "/detail/{item_id}/",
+    serverData: { Layout: { section: "items" }, Detail: { item_id: "9" } },
+  },
+};
+
+// What the server sends: the page's render data plus its location.
+const serverDataFor = (url) => {
+  const page = pages[url.pathname];
+  const itemId = url.pathname.split("/")[2];
+  return {
+    ...page.serverData,
+    $location: {
+      pathname: url.pathname,
+      search: url.search,
+      route: page.route,
+      params: itemId ? { item_id: itemId } : {},
+    },
+  };
 };
 
 const head = (title) => `<title>${title}</title>`;
 
 // Server-render the first page so hydration has real markup to attach to.
 const { Layout, Home } = await import("./components.mjs");
-globalThis.window = { SERVER_DATA: pages["/"].serverData };
+const initialData = serverDataFor(new URL("/", ORIGIN));
+globalThis.window = { SERVER_DATA: initialData };
 const ssr = renderToString(
   React.createElement(Layout, null, React.createElement(Home)),
 );
@@ -55,10 +79,12 @@ for (const name of [
     writable: true,
   });
 }
-dom.window.SERVER_DATA = pages["/"].serverData;
+dom.window.SERVER_DATA = initialData;
 dom.window.scrollTo = () => {};
 
 const requests = [];
+// Set to a promise to hold the server's answer until it resolves.
+let serverGate = null;
 globalThis.fetch = async (input, init) => {
   const url = new URL(input, ORIGIN);
   requests.push({ url: url.pathname, headers: init?.headers ?? {} });
@@ -66,10 +92,11 @@ globalThis.fetch = async (input, init) => {
   if (!page) {
     return new Response("missing", { status: 404 });
   }
+  if (serverGate) await serverGate;
   const response = new Response(
     JSON.stringify({
       head: head(page.title),
-      server_data: page.serverData,
+      server_data: serverDataFor(url),
       client_imports: [page.bundle],
     }),
     { headers: { "X-Mountaineer-Navigate": "1" } },
@@ -78,7 +105,14 @@ globalThis.fetch = async (input, init) => {
   return response;
 };
 
-const { lifecycle } = await import("./components.mjs");
+const { lifecycle, layoutRenders } = await import("./components.mjs");
+// React reports hydration mismatches through console.error.
+const consoleErrors = [];
+const consoleError = console.error;
+console.error = (...args) => {
+  consoleErrors.push(args.map(String).join(" "));
+  consoleError(...args);
+};
 await import(pages["/"].bundle);
 
 const text = (id) => document.getElementById(id)?.textContent;
@@ -100,6 +134,10 @@ test("hydrates the first page into one persistent root", async () => {
   await waitFor(() => lifecycle.layoutMounts === 1, "hydration");
   assert.equal(text("page"), "home hello");
   assert.ok(window.__MOUNTAINEER_ROUTER__);
+  // The location hooks render the same values on the server and the client.
+  assert.equal(text("location"), "/");
+  assert.equal(text("pending"), "false");
+  assert.deepEqual(consoleErrors, []);
 });
 
 test("link clicks swap the page and keep the shared layout mounted", async () => {
@@ -117,7 +155,7 @@ test("link clicks swap the page and keep the shared layout mounted", async () =>
   assert.deepEqual(lifecycle, { layoutMounts: 1, layoutUnmounts: 0 });
   // ...while picking up the render data the server sent for it.
   assert.equal(text("section"), "items");
-  assert.deepEqual(window.SERVER_DATA, pages["/detail/7"].serverData);
+  assert.deepEqual(window.SERVER_DATA, serverDataFor(new URL("/detail/7", ORIGIN)));
   assert.equal(requests.at(-1).headers["X-Mountaineer-Navigate"], "1");
 });
 
@@ -185,4 +223,41 @@ test("links to URLs that aren't pages are never fetched by the router", async ()
   assert.ok(leftToBrowser("to-logout"));
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(requests.length, before);
+});
+
+test("location hooks follow navigation in the same render as the page", async () => {
+  layoutRenders.length = 0;
+  click("to-notes");
+  await waitFor(() => text("page") === "detail 9", "notes page");
+
+  assert.equal(text("location"), "/detail/9?tab=notes&tag=a&tag=b%20c");
+  assert.deepEqual(JSON.parse(text("route")), {
+    route: "/detail/{item_id}/",
+    params: { item_id: "9" },
+    tab: "notes",
+    tags: ["a", "b c"],
+  });
+  // The layout never rendered its new data with the old location, or the
+  // other way around.
+  const sections = { "/": "front", "/detail/9": "items" };
+  for (const [section, pathname] of layoutRenders) {
+    assert.equal(section, sections[pathname], `${section} rendered at ${pathname}`);
+  }
+});
+
+test("navigation pending is true until the next page is on screen", async () => {
+  let release;
+  serverGate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const done = window.__MOUNTAINEER_ROUTER__.navigate("/detail/7");
+  await waitFor(() => text("pending") === "true", "pending state");
+  assert.equal(text("page"), "detail 9");
+
+  serverGate = null;
+  release();
+  await done;
+  assert.equal(text("pending"), "false");
+  assert.equal(text("page"), "detail 7");
+  assert.deepEqual(JSON.parse(text("route")).params, { item_id: "7" });
 });

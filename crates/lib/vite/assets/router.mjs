@@ -9,6 +9,7 @@ import { flushSync } from "react-dom";
 
 export const NAVIGATION_HEADER = "X-Mountaineer-Navigate";
 const SERVER_DATA_EVENT = "mountaineer:server-data";
+const PENDING_EVENT = "mountaineer:navigate-pending";
 const ROUTER_GLOBAL = "__MOUNTAINEER_ROUTER__";
 const HEAD_MARKER = 'meta[name="mountaineer-head"]';
 const PREFETCH_TTL_MS = 10_000;
@@ -57,6 +58,10 @@ function createRouter(initialComponents) {
   // so back and forward land where the reader left off.
   let scrollKey = history.state?.mountaineer?.scroll ?? entryKey();
   const prefetches = new Map();
+  // True from the start of a navigation until its page is on screen. A
+  // navigation that hands off to a full page load stays pending until the
+  // document goes away.
+  let pending = false;
   const options = {
     viewTransitions: false,
     prefetch: true,
@@ -168,6 +173,7 @@ function createRouter(initialComponents) {
     const controller = new AbortController();
     activeController = controller;
     emit("mountaineer:navigate-start", { url });
+    setPending(true);
 
     try {
       const result = await (takePrefetch(url) ?? fetchPage(url, controller.signal));
@@ -201,6 +207,9 @@ function createRouter(initialComponents) {
 
       const commit = () => {
         flushSync(() => {
+          // Cleared in the same render that shows the page, so loading UI and
+          // the new page never disagree.
+          setPending(false);
           window.SERVER_DATA = result.payload.server_data;
           window.dispatchEvent(
             new CustomEvent(SERVER_DATA_EVENT, {
@@ -230,6 +239,12 @@ function createRouter(initialComponents) {
     } finally {
       if (activeController === controller) activeController = null;
     }
+  }
+
+  function setPending(value) {
+    if (pending === value) return;
+    pending = value;
+    emit(PENDING_EVENT, { pending });
   }
 
   function hardNavigate(url, mode) {
@@ -267,6 +282,11 @@ function createRouter(initialComponents) {
   }
 
   window.addEventListener("pagehide", saveScroll);
+  // Coming back to this document from the back/forward cache: the full load it
+  // was waiting on happened in another document.
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) setPending(false);
+  });
 
   window.addEventListener("popstate", (event) => {
     const next = currentLocation();
@@ -324,6 +344,9 @@ function createRouter(initialComponents) {
     prefetch,
     configure(next) {
       Object.assign(options, next);
+    },
+    get pending() {
+      return pending;
     },
   };
 }

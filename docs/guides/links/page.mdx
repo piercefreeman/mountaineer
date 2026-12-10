@@ -109,6 +109,29 @@ const onSubmit = async () => {
 
 `navigate(url, { replace: true })` replaces the current history entry. `prefetch(url)` warms a page ahead of time.
 
+### Reading the location
+
+`useLocation()` returns where the current page lives, and `useNavigationPending()` says whether a navigation is in flight:
+
+```tsx
+import { useLocation, useNavigationPending } from "../.mountaineer";
+
+const Sidebar = () => {
+  // On /goals/42/workspace?room=general:
+  const { pathname, route, params, searchParams } = useLocation();
+  // pathname      "/goals/42/workspace"
+  // route         "/goals/{goal_id}/workspace"
+  // params        { goal_id: "42" }
+  // searchParams  .get("room") === "general"
+  const pending = useNavigationPending();
+  ...
+};
+```
+
+The server sends the location along with the page's render data, so both hooks give the same values during server rendering, hydration and every later navigation. They update in the same render that shows the next page. Use them in layouts, for example to highlight the active link, since a layout stays mounted and its props don't change between pages.
+
+`searchParams` supports `get`, `getAll`, `has`, `keys` and `entries`, and works during server rendering, where `URLSearchParams` isn't available. The location doesn't include the URL's `#fragment`, which never reaches the server.
+
 ### View transitions
 
 Navigations can run inside the browser's [View Transitions API](https://developer.mozilla.org/en-US/docs/Web/API/View_Transition_API). Turn it on for every navigation with `configureRouter`, or for a single link with `data-mountaineer-view-transition`:

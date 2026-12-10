@@ -675,23 +675,36 @@ def test_page_route_answers_client_navigation_with_json(tmp_path: Path):
     app.register(DetailPage())
     for definition in app.graph.controllers:
         definition.frontend = FrontendEntry(
-            server_script="var SSR = {x: () => '<main></main>'};",
+            # Server rendering sees the same location the client hooks read.
+            server_script=(
+                "var SSR = {x: () => '<main>' + "
+                "SERVER_DATA['$location'].params.item_id + "
+                "SERVER_DATA['$location'].search + '</main>'};"
+            ),
             client_imports=("/static/detail_page.js?v=1",),
         )
 
     with TestClient(app.app) as client:
-        navigation = client.get("/detail/42", headers={"X-Mountaineer-Navigate": "1"})
-        document = client.get("/detail/42")
+        navigation = client.get(
+            "/detail/42?tab=notes", headers={"X-Mountaineer-Navigate": "1"}
+        )
+        document = client.get("/detail/42?tab=notes")
 
     assert navigation.status_code == 200
     assert navigation.headers["X-Mountaineer-Navigate"] == "1"
     assert navigation.headers["Vary"] == "X-Mountaineer-Navigate"
     payload = navigation.json()
     # Render data for the whole hierarchy, outermost layout first, so layouts
-    # that stay mounted can pick up their new values.
-    assert list(payload["server_data"]) == ["ShellLayout", "DetailPage"]
+    # that stay mounted can pick up their new values, then the page location.
+    assert list(payload["server_data"]) == ["ShellLayout", "DetailPage", "$location"]
     assert payload["server_data"]["ShellLayout"]["section"] == "items"
     assert payload["server_data"]["DetailPage"]["item_id"] == "42"
+    assert payload["server_data"]["$location"] == {
+        "pathname": "/detail/42",
+        "search": "?tab=notes",
+        "route": "/detail/{item_id}",
+        "params": {"item_id": "42"},
+    }
     assert payload["client_imports"] == ["/static/detail_page.js?v=1"]
     assert "<title>Item 42</title>" in payload["head"]
 
@@ -700,6 +713,7 @@ def test_page_route_answers_client_navigation_with_json(tmp_path: Path):
     assert document.headers["content-type"].startswith("text/html")
     assert document.headers["Vary"] == "X-Mountaineer-Navigate"
     assert document.headers.get("X-Mountaineer-Navigate") is None
+    assert "<main>42?tab=notes</main>" in document.text
 
     # The document tells the router which URLs are pages it can open in place;
     # layouts have no URL of their own.

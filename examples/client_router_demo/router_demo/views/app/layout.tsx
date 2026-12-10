@@ -1,5 +1,9 @@
 import React, { ReactNode, useEffect, useState } from "react";
-import { configureRouter } from "../.mountaineer";
+import {
+  configureRouter,
+  useLocation,
+  useNavigationPending,
+} from "../.mountaineer";
 import { useServer } from "./.mountaineer";
 
 const NAV = [
@@ -16,7 +20,6 @@ const isActive = (href: string, path: string) =>
 const useRouterStats = () => {
   const [documentLoadedAt, setDocumentLoadedAt] = useState("…");
   const [navigations, setNavigations] = useState(0);
-  const [pending, setPending] = useState(false);
   const [lastMs, setLastMs] = useState<number | null>(null);
   const [mountedSeconds, setMountedSeconds] = useState(0);
 
@@ -33,10 +36,8 @@ const useRouterStats = () => {
     let startedAt = 0;
     const onStart = () => {
       startedAt = performance.now();
-      setPending(true);
     };
     const onEnd = () => {
-      setPending(false);
       setNavigations((count) => count + 1);
       setLastMs(Math.round(performance.now() - startedAt));
     };
@@ -49,7 +50,7 @@ const useRouterStats = () => {
     };
   }, []);
 
-  return { documentLoadedAt, navigations, pending, lastMs, mountedSeconds };
+  return { documentLoadedAt, navigations, lastMs, mountedSeconds };
 };
 
 const Stat = ({
@@ -100,6 +101,8 @@ const Toggle = ({
 const Layout = ({ children }: { children: ReactNode }) => {
   const serverState = useServer();
   const stats = useRouterStats();
+  const { pathname, route, params } = useLocation();
+  const pending = useNavigationPending();
   const [notes, setNotes] = useState("");
   const [viewTransitions, setViewTransitions] = useState(false);
   const [prefetch, setPrefetch] = useState(true);
@@ -120,7 +123,7 @@ const Layout = ({ children }: { children: ReactNode }) => {
 
   return (
     <div className="min-h-screen bg-stone-100 text-stone-900">
-      {stats.pending && (
+      {pending && (
         <div className="fixed inset-x-0 top-0 z-50 h-1 bg-emerald-500 progress" />
       )}
 
@@ -131,7 +134,7 @@ const Layout = ({ children }: { children: ReactNode }) => {
           </a>
           <nav className="flex gap-1">
             {NAV.map((item) => {
-              const active = isActive(item.href, serverState.current_path);
+              const active = isActive(item.href, pathname);
               return (
                 <a
                   key={item.href}
@@ -161,7 +164,7 @@ const Layout = ({ children }: { children: ReactNode }) => {
           </nav>
           <div className="ml-auto flex gap-4 text-sm text-stone-500">
             <a
-              href={serverState.current_path}
+              href={pathname}
               data-mountaineer-reload
               className="hover:text-stone-900"
               title="data-mountaineer-reload: the browser loads this one"
@@ -212,9 +215,6 @@ const Layout = ({ children }: { children: ReactNode }) => {
                 {serverState.rendered_at}
               </Stat>
               <Stat label="render() calls">{serverState.render_count}</Stat>
-              <Stat label="Path seen by server">
-                {serverState.current_path}
-              </Stat>
             </dl>
             <div className="mt-3 flex items-center justify-between">
               <span className="text-sm">
@@ -228,6 +228,18 @@ const Layout = ({ children }: { children: ReactNode }) => {
                 Log a summit
               </button>
             </div>
+          </section>
+
+          <section className="rounded-xl border border-stone-200 bg-white p-4">
+            <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-stone-400">
+              useLocation()
+            </h2>
+            <dl className="divide-y divide-stone-100">
+              <Stat label="pathname">{pathname}</Stat>
+              <Stat label="route">{route}</Stat>
+              <Stat label="params">{JSON.stringify(params)}</Stat>
+              <Stat label="pending">{String(pending)}</Stat>
+            </dl>
           </section>
 
           <section className="rounded-xl border border-stone-200 bg-white p-4">
