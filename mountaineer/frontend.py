@@ -12,7 +12,7 @@ from mountaineer.paths import ManagedViewPath
 from mountaineer.runtime import get_runtime_payload
 
 if TYPE_CHECKING:
-    from mountaineer.graph.app_graph import ControllerDefinition
+    from mountaineer.graph.app_graph import ControllerDefinition, EntryFrame
 
 
 @dataclass(frozen=True)
@@ -81,7 +81,9 @@ def _development_entry(definition: "ControllerDefinition") -> FrontendEntry:
     if payload is None or payload.dev_server_origin is None:
         raise RuntimeError("Development frontend requires the Mountaineer Vite server")
 
-    [views] = definition.get_hierarchy_view_paths()
+    frames = definition.get_entry_frames()
+    # Error boundaries only exist in the browser.
+    views = [str(frame.path) for frame in frames if not frame.error]
     script, source_map = mountaineer_rs.compile_frontend_ssr(
         str(definition.view_root),
         views,
@@ -92,7 +94,7 @@ def _development_entry(definition: "ControllerDefinition") -> FrontendEntry:
         client_imports=(
             vite_client_url(
                 payload.dev_server_origin,
-                views,
+                frames,
                 vite_style_paths(definition.view_root),
             ),
         ),
@@ -154,20 +156,23 @@ def _production_entry(
 
 def vite_client_url(
     origin: str,
-    view_paths: list[str],
+    frames: "list[EntryFrame]",
     styles: list[Path],
 ) -> str:
     """
     Build the Vite URL that serves a controller's client entrypoint.
 
     :param origin: The Vite development server origin
-    :param view_paths: The controller view hierarchy to bundle
+    :param frames: The controller's layouts, view and error boundaries, in order
     :param styles: The stylesheets to include in the bundle
     :return: The client entrypoint URL
     """
     query = urlencode(
         [
-            *(("view", Path(path).resolve().as_posix()) for path in view_paths),
+            *(
+                ("error" if frame.error else "view", frame.path.as_posix())
+                for frame in frames
+            ),
             *(("style", style.as_posix()) for style in styles),
         ]
     )

@@ -125,11 +125,7 @@ export default defineConfig({
         }
       : undefined,
   plugins: [
-    mountaineerEntrypoints(
-      entrypoints,
-      ssrBuild ? "ssr" : "client",
-      mountaineer.frontend_root,
-    ),
+    mountaineerEntrypoints(entrypoints, ssrBuild ? "ssr" : "client"),
     react(),
     ...(clientBuild ? [pageStyles] : []),
     ...(development
@@ -144,11 +140,13 @@ export default defineConfig({
                     request.url ?? "",
                     "http://mountaineer",
                   ).searchParams;
-                  // File paths: the entry places error.tsx boundaries by
-                  // folder before turning them into dev server URLs.
-                  const views = params.getAll("view");
+                  // Frames in order: `view` for layouts and the page,
+                  // `error` for the error.tsx files between them.
+                  const frames = [...params]
+                    .filter(([key]) => key === "view" || key === "error")
+                    .map(([key, file]) => ({ path: file, error: key === "error" }));
                   const styles = params.getAll("style");
-                  if (views.length === 0) {
+                  if (frames.length === 0) {
                     response.statusCode = 400;
                     response.end("Missing Mountaineer view");
                     return;
@@ -156,12 +154,7 @@ export default defineConfig({
 
                   response.setHeader("Content-Type", "text/javascript");
                   response.end(
-                    developmentClientSource(
-                      views,
-                      styles,
-                      developmentBase,
-                      mountaineer.frontend_root,
-                    ),
+                    developmentClientSource(frames, styles, developmentBase),
                   );
                 },
               );
