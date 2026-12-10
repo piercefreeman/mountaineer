@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from hashlib import md5
+from json import loads as json_loads
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from urllib.parse import urlencode
@@ -20,6 +21,13 @@ class FrontendEntry:
     client_script: str | None = None
     client_imports: tuple[str, ...] = ()
     server_sourcemap: str | None = None
+    stylesheets: tuple[str, ...] = ()
+    """
+    Stylesheets that the page's components import, linked in its head.
+    """
+
+
+PAGE_STYLES_FILE = "mountaineer-styles.json"
 
 
 class BuildMetadata(BaseModel):
@@ -117,6 +125,22 @@ def _production_entry(
     if client_hash is None:
         client_hash = md5(client_path.read_bytes()).hexdigest()
 
+    static_dir = client_path.parent
+    styles_path = static_dir / PAGE_STYLES_FILE
+    page_styles = (
+        json_loads(styles_path.read_text()).get(client_name, [])
+        if styles_path.is_file()
+        else []
+    )
+    stylesheets = tuple(
+        f"{definition.static_url}/{name}?v="
+        + (
+            (build_metadata.static_artifact_shas.get(name) if build_metadata else None)
+            or md5((static_dir / name).read_bytes()).hexdigest()
+        )
+        for name in page_styles
+    )
+
     source_map_path = server_path.with_suffix(".js.map")
     return FrontendEntry(
         server_script=server_path.read_text(),
@@ -124,6 +148,7 @@ def _production_entry(
             source_map_path.read_text() if source_map_path.is_file() else None
         ),
         client_imports=(f"{definition.static_url}/{client_name}?v={client_hash}",),
+        stylesheets=stylesheets,
     )
 
 

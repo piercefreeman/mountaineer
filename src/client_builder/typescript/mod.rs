@@ -25,6 +25,10 @@ pub(super) fn render(envelope: &Envelope) -> Result<OutputPlan> {
         include_str!("../../../mountaineer/static/api.ts"),
     )?;
     output.write(
+        envelope.global_root.join("client_only.ts"),
+        include_str!("../../../mountaineer/static/client_only.ts"),
+    )?;
+    output.write(
         envelope.global_root.join("location.ts"),
         include_str!("../../../mountaineer/static/location.ts"),
     )?;
@@ -57,7 +61,7 @@ pub(super) fn render(envelope: &Envelope) -> Result<OutputPlan> {
         generated(&envelope.mountaineer_version, global_links(envelope)?),
     )?;
     let mut root_exports = vec![
-        "export * from './api';\nexport * from './controllers';\nexport * from './links';\nexport * from './location';".into(),
+        "export * from './api';\nexport * from './controllers';\nexport * from './links';\nexport * from './location';\nexport * from './client_only';".into(),
     ];
     let mut exception_names = envelope
         .components

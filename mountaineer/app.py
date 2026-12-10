@@ -611,6 +611,7 @@ class AppController:
             ),
             sourcemap=frontend.server_sourcemap,
             client_routes=self._client_routes(controller_definition),
+            stylesheets=frontend.stylesheets,
         )
 
         LOGGER.debug(
@@ -680,7 +681,10 @@ class AppController:
             )
 
         header_str, server_data_json = self._prepare_html(
-            page_metadata, all_render, location=location
+            page_metadata,
+            all_render,
+            location=location,
+            stylesheets=frontend.stylesheets,
         )
         return JSONResponse(
             {
@@ -706,6 +710,7 @@ class AppController:
         sourcemap: str | None = None,
         client_routes: list[str] | None = None,
         location: dict[str, Any] | None = None,
+        stylesheets: tuple[str, ...] = (),
     ) -> HTMLResponse:
         """
         Compiles the HTML for a given page, with all the controller-returned
@@ -715,10 +720,11 @@ class AppController:
         :param client_routes: URL patterns of the pages the client router may
             open in place. Links to any other URL load a new document.
         :param location: The page's location, read by the client's location hooks.
+        :param stylesheets: Stylesheets the page's components import.
 
         """
         header_str, server_data_json = self._prepare_html(
-            page_metadata, all_render, location=location
+            page_metadata, all_render, location=location, stylesheets=stylesheets
         )
         ssr_html = await render_ssr_async(
             server_script,
@@ -779,6 +785,7 @@ class AppController:
         all_render: dict[str, RenderBase],
         *,
         location: dict[str, Any] | None = None,
+        stylesheets: tuple[str, ...] = (),
     ) -> tuple[str, str]:
         """
         Builds the page header and serializes the render data once, so the same JSON
@@ -817,6 +824,11 @@ class AppController:
             f'<link rel="stylesheet" href="{escape(href, quote=True)}" '
             f'data-vite-dev-id="{escape(vite_id, quote=True)}" />'
             for href, vite_id in dev_stylesheets
+        )
+        # Inside the head markers, so client navigation swaps them with the page.
+        header_tags.extend(
+            f'<link rel="stylesheet" href="{escape(href, quote=True)}" />'
+            for href in stylesheets
         )
         header_str = "\n".join(header_tags)
 

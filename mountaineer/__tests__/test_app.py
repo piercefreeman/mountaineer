@@ -682,6 +682,8 @@ def test_page_route_answers_client_navigation_with_json(tmp_path: Path):
                 "SERVER_DATA['$location'].search + '</main>'};"
             ),
             client_imports=("/static/detail_page.js?v=1",),
+            # CSS that the page's components import.
+            stylesheets=("/static/detail_page-abc.css?v=1",),
         )
 
     with TestClient(app.app) as client:
@@ -707,6 +709,8 @@ def test_page_route_answers_client_navigation_with_json(tmp_path: Path):
     }
     assert payload["client_imports"] == ["/static/detail_page.js?v=1"]
     assert "<title>Item 42</title>" in payload["head"]
+    stylesheet = '<link rel="stylesheet" href="/static/detail_page-abc.css?v=1" />'
+    assert stylesheet in payload["head"]
 
     # A plain request still gets the full document, and declares that the same
     # URL varies on the navigation header.
@@ -714,6 +718,11 @@ def test_page_route_answers_client_navigation_with_json(tmp_path: Path):
     assert document.headers["Vary"] == "X-Mountaineer-Navigate"
     assert document.headers.get("X-Mountaineer-Navigate") is None
     assert "<main>42?tab=notes</main>" in document.text
+    # Between the head markers, so the router swaps it along with the page.
+    head = document.text.split('content="start" />')[1].split(
+        '<meta name="mountaineer-head" content="end"'
+    )[0]
+    assert stylesheet in head
 
     # The document tells the router which URLs are pages it can open in place;
     # layouts have no URL of their own.
