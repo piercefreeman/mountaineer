@@ -9,9 +9,13 @@ const RESOLVED_ENTRY_PREFIX = `\0${ENTRY_PREFIX}`;
 // bypass the dep optimizer (react is aliased to an absolute file) and answer
 // 504 Outdated Optimize Dep, while imports inside a virtual module are rewritten
 // to the optimized deps with the current hash.
+// The router is split across files in mountaineer-router/. Each file gets
+// its own id under the router's, so the imports between them resolve here
+// while their imports of react still resolve from the app.
 const ROUTER_ID = "virtual:mountaineer-router";
 const RESOLVED_ROUTER_ID = `\0${ROUTER_ID}`;
-const ROUTER_SOURCE = new URL("./mountaineer-router.mjs", import.meta.url);
+const ROUTER_DIRECTORY = new URL("./mountaineer-router/", import.meta.url);
+const ROUTER_INDEX = "index.mjs";
 const ERROR_FILE = "error.tsx";
 
 export function entrypointInputs(entrypoints) {
@@ -83,14 +87,18 @@ export function mountaineerEntrypoints(entrypoints, target, root) {
   return {
     name: "mountaineer:entrypoints",
     enforce: "pre",
-    resolveId(source) {
+    resolveId(source, importer) {
       if (source.startsWith(ENTRY_PREFIX) || source === ROUTER_ID) {
         return `\0${source}`;
       }
+      if (importer?.startsWith(RESOLVED_ROUTER_ID) && source.startsWith("./")) {
+        return `${RESOLVED_ROUTER_ID}/${source.slice(2)}`;
+      }
     },
     load(id) {
-      if (id === RESOLVED_ROUTER_ID) {
-        return readFileSync(ROUTER_SOURCE, "utf8");
+      if (id === RESOLVED_ROUTER_ID || id.startsWith(`${RESOLVED_ROUTER_ID}/`)) {
+        const file = id.slice(RESOLVED_ROUTER_ID.length + 1) || ROUTER_INDEX;
+        return readFileSync(new URL(file, ROUTER_DIRECTORY), "utf8");
       }
       if (!id.startsWith(RESOLVED_ENTRY_PREFIX)) {
         return;

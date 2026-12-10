@@ -1,4 +1,4 @@
-import { mount, getRouter, errorBoundary } from "../router.mjs";
+import { mount, getRouter, errorBoundary } from "../router/index.mjs";
 import { Layout, ErrorView, Flaky } from "../components.mjs";
 
 // As generated for a page whose folder has an error.tsx.

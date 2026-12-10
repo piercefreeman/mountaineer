@@ -23,7 +23,7 @@ def test_client_router_keeps_layouts_mounted_across_navigation(tmp_path: Path):
     """
     project = tmp_path / "project"
     copytree(get_fixture_path("client_router_project"), project)
-    copy(VITE_ASSETS / "router.mjs", project / "router.mjs")
+    copytree(VITE_ASSETS / "router", project / "router")
     copy(VITE_ASSETS / "entrypoints.mjs", project / "entrypoints.mjs")
     copy(LOCATION_SOURCE, project / "location.ts")
 

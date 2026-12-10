@@ -32,7 +32,25 @@ const FRONTEND_TOOLCHAIN_PACKAGE_JSON: &str = r#"{
 "#;
 const VITE_CONFIG: &str = include_str!("../assets/vite.config.mjs");
 const ENTRYPOINTS: &str = include_str!("../assets/entrypoints.mjs");
-const ROUTER: &str = include_str!("../assets/router.mjs");
+macro_rules! router_file {
+    ($name:literal) => {
+        ($name, include_str!(concat!("../assets/router/", $name)))
+    };
+}
+
+/// The client router's modules, written to `mountaineer-router/`.
+const ROUTER_FILES: &[(&str, &str)] = &[
+    router_file!("index.mjs"),
+    router_file!("instance.mjs"),
+    router_file!("navigation.mjs"),
+    router_file!("pages.mjs"),
+    router_file!("tree.mjs"),
+    router_file!("boundaries.mjs"),
+    router_file!("head.mjs"),
+    router_file!("links.mjs"),
+    router_file!("scroll.mjs"),
+    router_file!("events.mjs"),
+];
 
 /// Error returned by the Vite component.
 #[derive(Debug, thiserror::Error)]
@@ -439,7 +457,11 @@ fn write_config(directory: &TempDir, config: Config<'_>) -> Result<()> {
         directory.path().join("mountaineer-entrypoints.mjs"),
         ENTRYPOINTS,
     )?;
-    fs::write(directory.path().join("mountaineer-router.mjs"), ROUTER)?;
+    let router_directory = directory.path().join("mountaineer-router");
+    fs::create_dir_all(&router_directory)?;
+    for (name, source) in ROUTER_FILES {
+        fs::write(router_directory.join(name), source)?;
+    }
     fs::write(
         directory.path().join("mountaineer-vite.config.mjs"),
         format!(
@@ -806,6 +828,22 @@ async fn wait_until_ready(address: SocketAddr, wait: Duration) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_router_module_is_written_out() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/router");
+        let mut on_disk: Vec<String> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        let mut embedded: Vec<String> = ROUTER_FILES
+            .iter()
+            .map(|(name, _)| name.to_string())
+            .collect();
+        on_disk.sort();
+        embedded.sort();
+        assert_eq!(on_disk, embedded);
+    }
 
     #[test]
     fn frontend_toolchain_prefers_the_projects_package_manager() {
