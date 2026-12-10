@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { navigate } from "../../.mountaineer";
+import { navigate } from "@/.mountaineer";
 import { useServer } from "./.mountaineer";
 
 const JournalPage = () => {
@@ -16,7 +16,7 @@ const JournalPage = () => {
     // The current page stays on screen until navigate() is called, so an
     // exit animation can finish first.
     await new Promise((resolve) => setTimeout(resolve, 300));
-    await navigate(`/peaks/${pick.peak_slug}`);
+    await navigate(serverState.linkGenerator.peakController({ slug: pick.peak_slug }));
   };
 
   const chip = (label: string, season: string | null) => {
@@ -24,7 +24,7 @@ const JournalPage = () => {
     return (
       <a
         key={label}
-        href={season ? `/journal?season=${season}` : "/journal"}
+        href={serverState.linkGenerator.journalController({ season })}
         data-mountaineer-replace
         className={`rounded-full px-3 py-1 text-sm ${active ? "bg-stone-900 text-white" : "bg-white text-stone-600 ring-1 ring-stone-200 hover:bg-stone-50"}`}
       >
@@ -58,7 +58,7 @@ const JournalPage = () => {
           >
             <div className="flex items-baseline justify-between">
               <a
-                href={`/peaks/${entry.peak_slug}`}
+                href={serverState.linkGenerator.peakController({ slug: entry.peak_slug })}
                 className="font-medium hover:underline"
               >
                 {entry.peak_name}

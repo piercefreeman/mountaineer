@@ -1,4 +1,5 @@
 import React from "react";
+import { linkGenerator } from "@/.mountaineer";
 import { useServer } from "./.mountaineer";
 
 const STEPS: { title: string; body: string; href?: string }[] = [
@@ -9,7 +10,7 @@ const STEPS: { title: string; body: string; href?: string }[] = [
   {
     title: "Open a peak",
     body: "The URL, title and content change, but “Document loaded at” doesn't and the counter goes up.",
-    href: "/peaks/everest",
+    href: linkGenerator.peakController({ slug: "everest" }),
   },
   {
     title: "Hover “Next”, then click it",
@@ -75,7 +76,7 @@ const Home = () => {
       </ol>
 
       <a
-        href={`/peaks/${serverState.first_peak}`}
+        href={serverState.linkGenerator.peakController({ slug: serverState.first_peak })}
         className="inline-block rounded-lg bg-emerald-600 px-5 py-2.5 font-medium text-white hover:bg-emerald-700"
       >
         Browse {serverState.peak_count} peaks →

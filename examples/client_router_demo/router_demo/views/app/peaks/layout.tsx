@@ -1,5 +1,5 @@
 import React, { ReactNode, useState } from "react";
-import { useLocation } from "../../.mountaineer";
+import { useLocation } from "@/.mountaineer";
 import { useServer } from "./.mountaineer";
 
 const PeaksLayout = ({ children }: { children: ReactNode }) => {
@@ -20,7 +20,7 @@ const PeaksLayout = ({ children }: { children: ReactNode }) => {
     <div className="grid gap-6 md:grid-cols-[220px_1fr]">
       <div className="space-y-3">
         <a
-          href="/peaks"
+          href={serverState.linkGenerator.peaksOverviewController()}
           className={`block text-xs font-semibold uppercase tracking-wider ${activeSlug === null ? "text-emerald-700" : "text-stone-400 hover:text-stone-700"}`}
         >
           All peaks
@@ -37,7 +37,7 @@ const PeaksLayout = ({ children }: { children: ReactNode }) => {
             return (
               <li key={peak.slug}>
                 <a
-                  href={`/peaks/${peak.slug}`}
+                  href={serverState.linkGenerator.peakController({ slug: peak.slug })}
                   className="relative flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm"
                 >
                   {active && (

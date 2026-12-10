@@ -1,15 +1,16 @@
 import React, { ReactNode, useEffect, useState } from "react";
 import {
   configureRouter,
+  linkGenerator,
   useLocation,
   useNavigationPending,
-} from "../.mountaineer";
+} from "@/.mountaineer";
 import { useServer } from "./.mountaineer";
 
 const NAV = [
-  { label: "Home", href: "/" },
-  { label: "Peaks", href: "/peaks" },
-  { label: "Journal", href: "/journal" },
+  { label: "Home", href: linkGenerator.homeController() },
+  { label: "Peaks", href: linkGenerator.peaksOverviewController() },
+  { label: "Journal", href: linkGenerator.journalController({}) },
 ];
 
 const isActive = (href: string, path: string) =>
@@ -129,7 +130,7 @@ const Layout = ({ children }: { children: ReactNode }) => {
 
       <header className="border-b border-stone-200 bg-white">
         <div className="mx-auto flex max-w-6xl items-center gap-6 px-6 py-4">
-          <a href="/" className="text-lg font-semibold tracking-tight">
+          <a href={linkGenerator.homeController()} className="text-lg font-semibold tracking-tight">
             ⛰ Basecamp
           </a>
           <nav className="flex gap-1">

@@ -18,7 +18,7 @@ const PeaksOverview = () => {
         <div className="rounded-xl border border-stone-200 bg-white p-4">
           <p className="text-xs text-stone-500">Highest</p>
           <a
-            href={`/peaks/${serverState.highest.slug}`}
+            href={serverState.linkGenerator.peakController({ slug: serverState.highest.slug })}
             className="mt-1 block text-xl font-semibold hover:underline"
           >
             {serverState.highest.name}

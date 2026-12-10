@@ -80,13 +80,13 @@ const PeakPage = () => {
 
       <div className="flex flex-wrap items-center gap-3">
         <a
-          href={`/peaks/${serverState.previous_slug}`}
+          href={serverState.linkGenerator.peakController({ slug: serverState.previous_slug })}
           className="rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-medium hover:bg-stone-50"
         >
           ← Previous
         </a>
         <a
-          href={`/peaks/${serverState.next_slug}`}
+          href={serverState.linkGenerator.peakController({ slug: serverState.next_slug })}
           className="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-700"
         >
           Next (prefetched on hover) →
@@ -98,7 +98,7 @@ const PeakPage = () => {
           Break this page
         </button>
         <a
-          href={`/peaks/${serverState.next_slug}`}
+          href={serverState.linkGenerator.peakController({ slug: serverState.next_slug })}
           data-mountaineer-prefetch="false"
           className="rounded-lg border border-dashed border-stone-400 px-4 py-2 text-sm text-stone-600 hover:bg-white"
         >
