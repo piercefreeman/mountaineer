@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import path from "node:path";
 
 const ENTRY_PREFIX = "virtual:mountaineer-entry:";
 const RESOLVED_ENTRY_PREFIX = `\0${ENTRY_PREFIX}`;
@@ -11,6 +12,7 @@ const RESOLVED_ENTRY_PREFIX = `\0${ENTRY_PREFIX}`;
 const ROUTER_ID = "virtual:mountaineer-router";
 const RESOLVED_ROUTER_ID = `\0${ROUTER_ID}`;
 const ROUTER_SOURCE = new URL("./mountaineer-router.mjs", import.meta.url);
+const ERROR_FILE = "error.tsx";
 
 export function entrypointInputs(entrypoints) {
   return Object.fromEntries(
@@ -21,7 +23,63 @@ export function entrypointInputs(entrypoints) {
   );
 }
 
-export function mountaineerEntrypoints(entrypoints, target) {
+/*
+ * Orders a page's views, outermost first, with the error boundaries that cover
+ * them. An error.tsx in a folder catches errors from everything below that
+ * folder's layout: the folder's page and nested folders, but not the layout
+ * itself, which keeps rendering around the error UI.
+ */
+export function entryFrames(views, root) {
+  const real = (file) => {
+    try {
+      return realpathSync(file);
+    } catch {
+      return path.resolve(file);
+    }
+  };
+  const page = views.at(-1);
+  const layouts = views.slice(0, -1);
+  const rootFolder = real(root);
+  const pageFolder = path.dirname(real(page));
+  const pageIsLayout = path.basename(page) === "layout.tsx";
+
+  const folders = [];
+  for (
+    let folder = pageFolder;
+    folder.startsWith(`${rootFolder}${path.sep}`);
+    folder = path.dirname(folder)
+  ) {
+    folders.unshift(folder);
+  }
+
+  const frames = [];
+  let placed = 0;
+  for (const folder of folders) {
+    for (const layout of layouts) {
+      if (path.dirname(real(layout)) === folder) {
+        frames.push({ path: layout, error: false });
+        placed += 1;
+      }
+    }
+    // Spelled from the given root, like the views, rather than the resolved path.
+    const errorFile = path.join(
+      root,
+      path.relative(rootFolder, folder),
+      ERROR_FILE,
+    );
+    if (!(pageIsLayout && folder === pageFolder) && existsSync(errorFile)) {
+      frames.push({ path: errorFile, error: true });
+    }
+  }
+  if (placed !== layouts.length) {
+    // A layout outside the page's folders: keep the plain chain.
+    return views.map((view) => ({ path: view, error: false }));
+  }
+  frames.push({ path: page, error: false });
+  return frames;
+}
+
+export function mountaineerEntrypoints(entrypoints, target, root) {
   return {
     name: "mountaineer:entrypoints",
     enforce: "pre",
@@ -44,12 +102,13 @@ export function mountaineerEntrypoints(entrypoints, target) {
       }
       return target === "ssr"
         ? ssrSource(entrypoint.views)
-        : clientSource(entrypoint.views);
+        : clientSource(entryFrames(entrypoint.views, root));
     },
   };
 }
 
-export function developmentClientSource(views, styles, base) {
+export function developmentClientSource(views, styles, base, root) {
+  const frames = entryFrames(views, root);
   // Navigations import this module again for each new page, so the refresh
   // preamble only runs for the first one.
   return `
@@ -62,26 +121,31 @@ if (!window.__vite_plugin_react_preamble_installed__) {
   window.__vite_plugin_react_preamble_installed__ = true;
 }
 await Promise.all(${JSON.stringify(styles)}.map((source) => import(source)));
-const { mount, getRouter } = await import("${base}@id/${ROUTER_ID}");
-const modules = await Promise.all(
-  ${JSON.stringify(views)}.map((source) => import(source)),
+const { mount, getRouter, errorBoundary } = await import("${base}@id/${ROUTER_ID}");
+const frames = ${JSON.stringify(frames)};
+const modules = await Promise.all(frames.map((frame) => import(frame.path)));
+export const components = modules.map((module, index) =>
+  frames[index].error ? errorBoundary(module.default) : module.default,
 );
-export const components = modules.map((module) => module.default);
 mount(components);
 export const router = getRouter();
 `;
 }
 
-function clientSource(views) {
-  const imports = views
+function clientSource(frames) {
+  const imports = frames
     .map(
-      (view, index) =>
-        `import Component${index} from ${JSON.stringify(view)};`,
+      (frame, index) =>
+        `import Component${index} from ${JSON.stringify(frame.path)};`,
     )
     .join("\n");
-  const components = views.map((_, index) => `Component${index}`).join(", ");
+  const components = frames
+    .map((frame, index) =>
+      frame.error ? `errorBoundary(Component${index})` : `Component${index}`,
+    )
+    .join(", ");
   return `
-import { mount, getRouter } from "${ROUTER_ID}";
+import { mount, getRouter, errorBoundary } from "${ROUTER_ID}";
 ${imports}
 export const components = [${components}];
 mount(components);

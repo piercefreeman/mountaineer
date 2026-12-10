@@ -9,6 +9,10 @@ const PeakPage = () => {
   // remounts and this resets, while both layouts above it stay mounted.
   const [rating, setRating] = useState(0);
   const [mountedAt, setMountedAt] = useState("");
+  const [broken, setBroken] = useState(false);
+  if (broken) {
+    throw new Error(`Simulated render error on ${peak.name}`);
+  }
 
   useEffect(() => {
     setMountedAt(new Date().toLocaleTimeString());
@@ -87,6 +91,12 @@ const PeakPage = () => {
         >
           Next (prefetched on hover) →
         </a>
+        <button
+          onClick={() => setBroken(true)}
+          className="rounded-lg px-4 py-2 text-sm text-red-600 hover:bg-red-50"
+        >
+          Break this page
+        </button>
         <a
           href={`/peaks/${serverState.next_slug}`}
           data-mountaineer-prefetch="false"

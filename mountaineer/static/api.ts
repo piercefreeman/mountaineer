@@ -317,6 +317,7 @@ export interface RouterOptions {
 interface MountaineerRouter {
   navigate: (url: string, options?: NavigateOptions) => Promise<void>;
   prefetch: (url: string) => void;
+  refresh: () => Promise<void>;
   configure: (options: RouterOptions) => void;
 }
 
@@ -346,6 +347,19 @@ export const navigate = async (
 
 export const prefetch = (url: string) => {
   getRouter()?.prefetch(url);
+};
+
+export const refresh = async (): Promise<void> => {
+  /*
+   * Fetches the current page's render data again and re-renders it in place,
+   * keeping every mounted component and the scroll position.
+   */
+  const router = getRouter();
+  if (!router) {
+    window.location.reload();
+    return;
+  }
+  await router.refresh();
 };
 
 export const configureRouter = (options: RouterOptions) => {

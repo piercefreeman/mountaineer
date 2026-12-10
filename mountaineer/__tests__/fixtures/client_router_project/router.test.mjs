@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToString } from "react-dom/server";
-import { JSDOM } from "jsdom";
+import { JSDOM, VirtualConsole } from "jsdom";
 
 const ORIGIN = "http://app.test";
 
@@ -19,6 +19,24 @@ const pages = {
     route: "/detail/{item_id}/",
     serverData: { Layout: { section: "items" }, Detail: { item_id: "7" } },
   },
+  "/flaky/1": {
+    bundle: new URL("./pages/flaky.mjs", import.meta.url).href,
+    title: "Flaky 1",
+    route: "/flaky/{item}",
+    serverData: { Layout: { section: "flaky" }, Flaky: { item: "1", broken: true } },
+  },
+  "/flaky/2": {
+    bundle: new URL("./pages/flaky.mjs", import.meta.url).href,
+    title: "Flaky 2",
+    route: "/flaky/{item}",
+    serverData: { Layout: { section: "flaky" }, Flaky: { item: "2", broken: false } },
+  },
+  "/crash": {
+    bundle: new URL("./pages/crash.mjs", import.meta.url).href,
+    title: "Crash",
+    route: "/crash",
+    serverData: { Layout: { section: "crash" } },
+  },
   "/detail/9": {
     bundle: new URL("./pages/detail.mjs", import.meta.url).href,
     title: "Detail 9",
@@ -30,7 +48,9 @@ const pages = {
 // What the server sends: the page's render data plus its location.
 const serverDataFor = (url) => {
   const page = pages[url.pathname];
-  const itemId = url.pathname.split("/")[2];
+  const itemId = url.pathname.startsWith("/detail/")
+    ? url.pathname.split("/")[2]
+    : undefined;
   return {
     ...page.serverData,
     $location: {
@@ -44,6 +64,17 @@ const serverDataFor = (url) => {
 
 const head = (title) => `<title>${title}</title>`;
 
+// jsdom can't load another document; it reports each attempt here instead.
+const browserNavigations = [];
+const virtualConsole = new VirtualConsole();
+virtualConsole.on("jsdomError", (error) => {
+  if (error.message.includes("navigation")) {
+    browserNavigations.push(error.message);
+  } else {
+    console.error(error);
+  }
+});
+
 // Server-render the first page so hydration has real markup to attach to.
 const { Layout, Home } = await import("./components.mjs");
 const initialData = serverDataFor(new URL("/", ORIGIN));
@@ -56,8 +87,13 @@ const dom = new JSDOM(
   `<!DOCTYPE html><html><head>
 <meta name="mountaineer-head" content="start" />${head("Home")}<meta name="mountaineer-head" content="end" />
 </head><body><div id="root">${ssr}</div>
-<script>var MOUNTAINEER_ROUTES = ["/", "/detail/{item_id}/"];</script></body></html>`,
-  { url: `${ORIGIN}/`, pretendToBeVisual: true, runScripts: "dangerously" },
+<script>var MOUNTAINEER_ROUTES = ["/", "/detail/{item_id}/", "/flaky/{item}", "/crash"];</script></body></html>`,
+  {
+    url: `${ORIGIN}/`,
+    pretendToBeVisual: true,
+    runScripts: "dangerously",
+    virtualConsole,
+  },
 );
 for (const name of [
   "window",
@@ -260,4 +296,42 @@ test("navigation pending is true until the next page is on screen", async () => 
   assert.equal(text("pending"), "false");
   assert.equal(text("page"), "detail 7");
   assert.deepEqual(JSON.parse(text("route")).params, { item_id: "7" });
+});
+
+test("an error.tsx shows its UI in place of the failing page", async () => {
+  await window.__MOUNTAINEER_ROUTER__.navigate("/flaky/1");
+  await waitFor(() => text("error-message") === "flaky 1 failed", "error UI");
+
+  assert.equal(location.pathname, "/flaky/1");
+  assert.equal(text("page"), undefined);
+  // The layout above the error.tsx kept rendering, with the new page's data.
+  assert.equal(text("section"), "flaky");
+  assert.deepEqual(lifecycle, { layoutMounts: 1, layoutUnmounts: 0 });
+});
+
+test("moving to another page under the same error.tsx clears the error", async () => {
+  await window.__MOUNTAINEER_ROUTER__.navigate("/flaky/2");
+  await waitFor(() => text("page") === "flaky 2 ok", "next page");
+  assert.equal(text("error"), undefined);
+});
+
+test("retry() fetches the page again and renders it once it works", async () => {
+  await window.__MOUNTAINEER_ROUTER__.navigate("/flaky/1");
+  await waitFor(() => text("error") !== undefined, "error UI");
+
+  pages["/flaky/1"].serverData.Flaky.broken = false;
+  const before = requests.length;
+  click("retry");
+  await waitFor(() => text("page") === "flaky 1 ok", "recovered page");
+  assert.equal(requests.length, before + 1);
+  assert.equal(location.pathname, "/flaky/1");
+  assert.deepEqual(lifecycle, { layoutMounts: 1, layoutUnmounts: 0 });
+});
+
+// Leaves the app torn down, so it runs last.
+test("a page error no error.tsx handles reloads the page", async () => {
+  assert.deepEqual(browserNavigations, []);
+  await window.__MOUNTAINEER_ROUTER__.navigate("/crash");
+  await waitFor(() => browserNavigations.length === 1, "page reload");
+  assert.equal(location.pathname, "/crash");
 });

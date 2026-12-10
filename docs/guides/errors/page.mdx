@@ -100,6 +100,54 @@ Provide all the exceptions that your function may throw to `@passthrough(excepti
 
 When specified like this, Mountaineer turns your exception into a client-side exception just like `HTTPValidationErrorException`. You can now use it in the same way.
 
+## Render errors in the browser
+
+A component that throws while rendering in the browser takes down everything around it, unless an error boundary catches it. Add an `error.tsx` next to a layout or page, as in Next.js, and it catches render errors from everything below that folder's layout:
+
+```
+views/app/
+├── layout.tsx
+├── error.tsx              # catches errors in every page below app/
+└── settings/
+    ├── layout.tsx
+    ├── error.tsx          # catches errors in settings pages first
+    └── account/
+        └── page.tsx
+```
+
+The layout in the same folder isn't covered: it keeps rendering around the error UI, along with its state. An error thrown inside `error.tsx` goes to the next one up.
+
+```tsx title="views/app/settings/error.tsx"
+import React from "react";
+
+export default function SettingsError({
+  error,
+  reset,
+  retry,
+}: {
+  error: unknown;
+  reset: () => void;
+  retry: () => Promise<void>;
+}) {
+  return (
+    <div>
+      <h2>Something went wrong</h2>
+      <p>{error instanceof Error ? error.message : String(error)}</p>
+      <button onClick={reset}>Try again</button>
+      <button onClick={retry}>Reload this page's data</button>
+    </div>
+  );
+}
+```
+
+- `reset()` renders the page again with the data it already has.
+- `retry()` fetches the page's render data from the server again first, for errors caused by data that may since have changed.
+- Moving to another page clears the error.
+
+When no `error.tsx` catches an error that happens after a client-side navigation, the browser loads the page again. The server then renders it, so the app comes back.
+
+`error.tsx` only handles errors in the browser. An error while the server renders a page shows the server error page, as described in [SSR exceptions](#ssr-exceptions).
+
 ## SSR timeouts
 
 To render each page on the server side, we have to execute your view's Javascript in a V8 engine. This is the same Javascript interpreter that powers Chrome. As such, you have the full freedom to write any Javascript in your view that will help you render your page - loops, calculations, package calls, etc.

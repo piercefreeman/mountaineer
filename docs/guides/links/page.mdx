@@ -107,7 +107,7 @@ const onSubmit = async () => {
 };
 ```
 
-`navigate(url, { replace: true })` replaces the current history entry. `prefetch(url)` warms a page ahead of time.
+`navigate(url, { replace: true })` replaces the current history entry. `prefetch(url)` warms a page ahead of time. `refresh()` fetches the current page's render data again and re-renders it in place, keeping scroll position and every mounted component.
 
 ### Reading the location
 

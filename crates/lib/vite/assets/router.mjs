@@ -15,6 +15,8 @@ const HEAD_MARKER = 'meta[name="mountaineer-head"]';
 const PREFETCH_TTL_MS = 10_000;
 
 let router = null;
+const ERROR_BOUNDARY = Symbol.for("mountaineer.errorBoundary");
+const errorBoundaries = new WeakMap();
 
 /*
  * Called by every page entrypoint with its components ordered from outermost
@@ -33,14 +35,99 @@ export function getRouter() {
   return router;
 }
 
+/*
+ * Wraps an error.tsx component in an error boundary. Page entries call this
+ * for every error.tsx that covers them; the same file always gets the same
+ * boundary, so it stays mounted across pages like a layout does.
+ */
+export function errorBoundary(Fallback) {
+  const existing = errorBoundaries.get(Fallback);
+  if (existing) return existing;
+
+  class Boundary extends React.Component {
+    constructor(props) {
+      super(props);
+      this.state = { error: null, resetKey: props.resetKey };
+      this.reset = () => this.setState({ error: null });
+      // Fetches the page's render data again before rendering it, for errors
+      // caused by data that may since have changed.
+      this.retry = async () => {
+        await router?.refresh();
+        this.reset();
+      };
+    }
+
+    static getDerivedStateFromError(error) {
+      return { error };
+    }
+
+    static getDerivedStateFromProps(props, state) {
+      // Moving to another page clears the error, as it would on a full load.
+      return props.resetKey === state.resetKey
+        ? null
+        : { error: null, resetKey: props.resetKey };
+    }
+
+    render() {
+      if (this.state.error === null) return this.props.children;
+      return React.createElement(Fallback, {
+        error: this.state.error,
+        reset: this.reset,
+        retry: this.retry,
+      });
+    }
+  }
+  Boundary.displayName = `ErrorBoundary(${Fallback.displayName || Fallback.name || "error"})`;
+  Boundary[ERROR_BOUNDARY] = true;
+  errorBoundaries.set(Fallback, Boundary);
+  return Boundary;
+}
+
+/*
+ * Catches what no error.tsx handled. A page that fails to render after a
+ * client navigation is loaded again by the browser, so the server renders it
+ * and the rest of the app comes back. Errors on the first render keep React's
+ * default behavior: a full load is what just failed.
+ */
+class NavigationErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch(error) {
+    if (this.props.navigated) {
+      console.error("Mountaineer page failed to render, reloading it", error);
+      location.reload();
+    }
+  }
+
+  render() {
+    if (this.state.error === null) return this.props.children;
+    if (!this.props.navigated) throw this.state.error;
+    return null;
+  }
+}
+
 function buildElement(components, pageKey) {
   let element = null;
   const last = components.length - 1;
   for (let index = last; index >= 0; index--) {
+    const component = components[index];
     // Only the page is keyed: layouts keep their instance whenever the next
-    // page renders the same layout at the same depth.
-    const props = index === last && pageKey ? { key: pageKey } : null;
-    element = React.createElement(components[index], props, element);
+    // page renders the same layout at the same depth. Error boundaries learn
+    // the page so they can clear an error when it changes.
+    const props =
+      index === last && pageKey
+        ? { key: pageKey }
+        : component[ERROR_BOUNDARY]
+          ? { resetKey: pageKey }
+          : null;
+    element = React.createElement(component, props, element);
   }
   return element;
 }
@@ -74,12 +161,17 @@ function createRouter(initialComponents) {
     React.useLayoutEffect(() => {
       setRoute = updateRoute;
     }, []);
-    return buildElement(route.components, route.pageKey);
+    return React.createElement(
+      NavigationErrorBoundary,
+      { navigated: route.navigated },
+      buildElement(route.components, route.pageKey),
+    );
   }
 
   const initialRoute = {
     components: initialComponents,
     pageKey: location.pathname,
+    navigated: false,
   };
   hydrateRoot(
     rootNode,
@@ -216,7 +308,7 @@ function createRouter(initialComponents) {
               detail: result.payload.server_data,
             }),
           );
-          setRoute({ components, pageKey: finalUrl.pathname });
+          setRoute({ components, pageKey: finalUrl.pathname, navigated: true });
         });
         head.commit();
         if (restoreScroll) {
@@ -339,9 +431,19 @@ function createRouter(initialComponents) {
   document.addEventListener("pointerover", prefetchFromEvent, { passive: true });
   document.addEventListener("focusin", prefetchFromEvent, { passive: true });
 
+  // Fetches the current page's render data again and re-renders it in place.
+  function refresh() {
+    return go(location.href, {
+      mode: "replace",
+      scroll: false,
+      viewTransition: false,
+    });
+  }
+
   return {
     navigate,
     prefetch,
+    refresh,
     configure(next) {
       Object.assign(options, next);
     },

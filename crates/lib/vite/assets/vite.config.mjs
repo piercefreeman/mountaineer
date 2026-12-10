@@ -81,7 +81,11 @@ export default defineConfig({
         }
       : undefined,
   plugins: [
-    mountaineerEntrypoints(entrypoints, ssrBuild ? "ssr" : "client"),
+    mountaineerEntrypoints(
+      entrypoints,
+      ssrBuild ? "ssr" : "client",
+      mountaineer.frontend_root,
+    ),
     mountaineerUseClient(ssrBuild ? "ssr" : "client"),
     react(),
     ...(development
@@ -116,7 +120,12 @@ export default defineConfig({
 
                   response.setHeader("Content-Type", "text/javascript");
                   response.end(
-                    developmentClientSource(views, styles, developmentBase),
+                    developmentClientSource(
+                      views,
+                      styles,
+                      developmentBase,
+                      mountaineer.frontend_root,
+                    ),
                   );
                 },
               );

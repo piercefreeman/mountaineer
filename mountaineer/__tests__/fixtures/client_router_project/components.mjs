@@ -87,3 +87,23 @@ export function Detail() {
     ),
   );
 }
+
+// Stand-in for an error.tsx: Next-style props, rendered in place of the page.
+export function ErrorView({ error, retry }) {
+  return React.createElement(
+    "div",
+    { id: "error" },
+    React.createElement("p", { id: "error-message" }, error.message),
+    React.createElement("button", { id: "retry", onClick: retry }, "Retry"),
+  );
+}
+
+export function Flaky() {
+  const data = useServerData("Flaky");
+  if (data.broken) throw new Error(`flaky ${data.item} failed`);
+  return React.createElement("h1", { id: "page" }, `flaky ${data.item} ok`);
+}
+
+export function Crash() {
+  throw new Error("crash");
+}
