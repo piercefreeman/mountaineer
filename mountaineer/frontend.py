@@ -25,6 +25,10 @@ class FrontendEntry:
 class BuildMetadata(BaseModel):
     static_artifact_shas: dict[str, str]
 
+    # Compiled stylesheets, relative to the static directory, in the order they
+    # should be linked into every page. Older builds omit this field.
+    stylesheets: list[str] = []
+
 
 def write_build_metadata(view_root: ManagedViewPath) -> None:
     """
@@ -33,12 +37,21 @@ def write_build_metadata(view_root: ManagedViewPath) -> None:
     :param view_root: The managed frontend directory containing the static assets
     """
     static_dir = view_root.get_managed_static_dir()
+    static_artifact_shas = {
+        path.relative_to(static_dir).as_posix(): md5(path.read_bytes()).hexdigest()
+        for path in static_dir.rglob("*")
+        if path.is_file()
+    }
     metadata = BuildMetadata(
-        static_artifact_shas={
-            str(path.relative_to(static_dir)): md5(path.read_bytes()).hexdigest()
-            for path in static_dir.rglob("*")
-            if path.is_file()
-        }
+        static_artifact_shas=static_artifact_shas,
+        stylesheets=[
+            name
+            for name in (
+                stylesheet_artifact_name(view_root, style)
+                for style in vite_style_paths(view_root)
+            )
+            if name in static_artifact_shas
+        ],
     )
     (view_root.get_managed_metadata_dir() / "metadata.json").write_text(
         metadata.model_dump_json()
@@ -185,3 +198,17 @@ def vite_style_paths(frontend_root: Path) -> list[Path]:
         for style in sorted(frontend_root.rglob("*.css"))
         if not ignored.intersection(style.relative_to(frontend_root).parts)
     ]
+
+
+def stylesheet_artifact_name(frontend_root: Path, style: Path) -> str:
+    """
+    Name of the file a production build compiles a source stylesheet into:
+    its path relative to the frontend root with `/` replaced by `_`, so
+    `app/main.css` becomes `app_main.css`.
+
+    :param frontend_root: The root directory containing frontend sources
+    :param style: Absolute path to the source stylesheet
+    :return: The compiled stylesheet's path relative to the static directory
+    """
+    relative = style.resolve().relative_to(frontend_root.resolve())
+    return "_".join(relative.with_suffix("").parts) + ".css"
