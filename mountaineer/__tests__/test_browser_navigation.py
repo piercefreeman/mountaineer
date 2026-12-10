@@ -62,10 +62,6 @@ class BrowserPage:
         assert unexpected == []
 
 
-def wait_for_hydration(page: Page) -> None:
-    page.wait_for_function("document.documentElement.dataset.hydrated === 'true'")
-
-
 @pytest.fixture(scope="module")
 def browser_project(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("browser_project")
@@ -182,6 +178,10 @@ def browser_page(browser: Browser) -> Iterator[BrowserPage]:
     page.on("pageerror", lambda error: wrapped.errors.append(str(error)))
     yield wrapped
     context.close()
+
+
+def wait_for_hydration(page: Page) -> None:
+    page.wait_for_function("document.documentElement.dataset.hydrated === 'true'")
 
 
 def test_server_html_renders_use_client_and_keeps_client_only_off(
