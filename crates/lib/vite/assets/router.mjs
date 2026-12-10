@@ -242,8 +242,11 @@ function createRouter(initialComponents) {
     prefetches.set(key, { time: Date.now(), promise });
   }
 
-  async function navigate(url, { replace = false, scroll = true, viewTransition } = {}) {
-    const target = routableUrl(url);
+  async function navigate(
+    url,
+    { replace = false, scroll = true, viewTransition, reload = false } = {},
+  ) {
+    const target = reload ? null : routableUrl(url);
     if (!target) {
       if (replace) {
         location.replace(url);
@@ -538,11 +541,19 @@ function navigableAnchor(event) {
   return anchor && isNavigableAnchor(anchor) ? anchor : null;
 }
 
+// data-mountaineer-reload applies to the link and everything inside the
+// element that carries it. data-mountaineer-reload="false" hands a part of
+// that element back to the router.
+function reloadRequested(anchor) {
+  const scope = anchor.closest("[data-mountaineer-reload]");
+  return scope !== null && scope.getAttribute("data-mountaineer-reload") !== "false";
+}
+
 function isNavigableAnchor(anchor) {
   if (!(anchor instanceof HTMLAnchorElement)) return false;
   if (anchor.target && anchor.target !== "_self") return false;
   if (anchor.hasAttribute("download")) return false;
-  if (anchor.hasAttribute("data-mountaineer-reload")) return false;
+  if (reloadRequested(anchor)) return false;
   if ((anchor.getAttribute("rel") ?? "").split(/\s+/).includes("external")) {
     return false;
   }

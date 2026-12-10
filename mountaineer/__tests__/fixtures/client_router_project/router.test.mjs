@@ -251,6 +251,40 @@ test("links marked for a full reload are left to the browser", () => {
   assert.equal(location.pathname, "/");
 });
 
+const hover = (id) =>
+  document
+    .getElementById(id)
+    .dispatchEvent(new dom.window.MouseEvent("pointerover", { bubbles: true }));
+
+test("links inside a data-mountaineer-reload element are left to the browser", async () => {
+  const before = requests.length;
+  hover("zone-reload");
+  assert.ok(leftToBrowser("zone-reload"));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Not prefetched either: the browser will load the page itself.
+  assert.equal(requests.length, before);
+  assert.equal(location.pathname, "/");
+});
+
+test('data-mountaineer-reload="false" hands links back to the router', async () => {
+  click("zone-routed");
+  await waitFor(() => text("page") === "detail 9", "routed page");
+  assert.equal(location.pathname, "/detail/9");
+  assert.deepEqual(lifecycle, { layoutMounts: 1, layoutUnmounts: 0 });
+
+  await window.__MOUNTAINEER_ROUTER__.navigate("/", { replace: true });
+  await waitFor(() => text("page") === "home hello", "home page");
+});
+
+test("navigate() with reload loads a new document", async () => {
+  const before = requests.length;
+  const loads = browserNavigations.length;
+  await window.__MOUNTAINEER_ROUTER__.navigate("/detail/7", { reload: true });
+  assert.equal(browserNavigations.length, loads + 1);
+  assert.equal(requests.length, before);
+  assert.equal(text("page"), "home hello");
+});
+
 test("links to URLs that aren't pages are never fetched by the router", async () => {
   const before = requests.length;
   document
@@ -330,8 +364,8 @@ test("retry() fetches the page again and renders it once it works", async () => 
 
 // Leaves the app torn down, so it runs last.
 test("a page error no error.tsx handles reloads the page", async () => {
-  assert.deepEqual(browserNavigations, []);
+  const loads = browserNavigations.length;
   await window.__MOUNTAINEER_ROUTER__.navigate("/crash");
-  await waitFor(() => browserNavigations.length === 1, "page reload");
+  await waitFor(() => browserNavigations.length === loads + 1, "page reload");
   assert.equal(location.pathname, "/crash");
 });

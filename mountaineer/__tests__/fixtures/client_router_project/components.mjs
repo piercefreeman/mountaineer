@@ -58,6 +58,16 @@ export function Layout({ children }) {
         "Reload",
       ),
       React.createElement("a", { id: "to-logout", href: "/logout" }, "Log out"),
+      React.createElement(
+        "nav",
+        { "data-mountaineer-reload": "" },
+        React.createElement("a", { id: "zone-reload", href: "/detail/7" }, "Zone"),
+        React.createElement(
+          "div",
+          { "data-mountaineer-reload": "false" },
+          React.createElement("a", { id: "zone-routed", href: "/detail/9" }, "Routed"),
+        ),
+      ),
     ),
     React.createElement("main", null, children),
   );

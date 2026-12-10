@@ -305,6 +305,8 @@ export interface NavigateOptions {
   scroll?: boolean;
   // Run the swap inside document.startViewTransition, where supported.
   viewTransition?: boolean;
+  // Load the page as a new document instead of rendering it in place.
+  reload?: boolean;
 }
 
 export interface RouterOptions {
@@ -333,7 +335,7 @@ export const navigate = async (
   options?: NavigateOptions,
 ): Promise<void> => {
   const router = getRouter();
-  if (!router) {
+  if (!router || options?.reload) {
     // Before hydration (or outside a Mountaineer page) fall back to a full load.
     if (options?.replace) {
       window.location.replace(url);
