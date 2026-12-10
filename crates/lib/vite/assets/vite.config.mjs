@@ -144,18 +144,10 @@ export default defineConfig({
                     request.url ?? "",
                     "http://mountaineer",
                   ).searchParams;
-                  const views = params
-                    .getAll("view")
-                    .map(
-                      (view) =>
-                        `${developmentBase}@fs/${view.replaceAll("\\", "/")}`,
-                    );
-                  const styles = params
-                    .getAll("style")
-                    .map(
-                      (style) =>
-                        `${developmentBase}@fs/${style.replaceAll("\\", "/")}`,
-                    );
+                  // File paths: the entry places error.tsx boundaries by
+                  // folder before turning them into dev server URLs.
+                  const views = params.getAll("view");
+                  const styles = params.getAll("style");
                   if (views.length === 0) {
                     response.statusCode = 400;
                     response.end("Missing Mountaineer view");

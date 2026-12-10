@@ -108,7 +108,12 @@ export function mountaineerEntrypoints(entrypoints, target, root) {
 }
 
 export function developmentClientSource(views, styles, base, root) {
-  const frames = entryFrames(views, root);
+  const url = (file) => `${base}@fs/${file.replaceAll("\\", "/")}`;
+  const frames = entryFrames(views, root).map((frame) => ({
+    ...frame,
+    path: url(frame.path),
+  }));
+  const styleUrls = styles.map(url);
   // Navigations import this module again for each new page, so the refresh
   // preamble only runs for the first one.
   return `
@@ -120,7 +125,7 @@ if (!window.__vite_plugin_react_preamble_installed__) {
   window.$RefreshSig$ = () => (type) => type;
   window.__vite_plugin_react_preamble_installed__ = true;
 }
-await Promise.all(${JSON.stringify(styles)}.map((source) => import(source)));
+await Promise.all(${JSON.stringify(styleUrls)}.map((source) => import(source)));
 const { mount, getRouter, errorBoundary } = await import("${base}@id/${ROUTER_ID}");
 const frames = ${JSON.stringify(frames)};
 const modules = await Promise.all(frames.map((frame) => import(frame.path)));
