@@ -31,6 +31,11 @@ export async function fetchPage(url, signal) {
  */
 export async function loadComponents(payload) {
   for (const source of payload.client_imports) {
+    if (!fromTrustedOrigin(source)) {
+      // The browser loads the page itself instead, and runs only what the
+      // page's own HTML includes.
+      return null;
+    }
     const module = await import(/* @vite-ignore */ source);
     if (module.components) {
       // A bundle from another build (a plugin, or a deploy newer than this
@@ -39,6 +44,15 @@ export async function loadComponents(payload) {
     }
   }
   return null;
+}
+
+/*
+ * Page bundles only come from this page's origin, or from the one that served
+ * the router itself, for apps whose static files live on a CDN.
+ */
+function fromTrustedOrigin(source) {
+  const origin = new URL(source, location.href).origin;
+  return origin === location.origin || origin === new URL(import.meta.url).origin;
 }
 
 /*

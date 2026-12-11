@@ -7,7 +7,12 @@ import {
   emit,
 } from "./events.mjs";
 import { prepareHead } from "./head.mjs";
-import { isNavigableAnchor, navigableAnchor, routeMatcher } from "./links.mjs";
+import {
+  isNavigableAnchor,
+  navigableAnchor,
+  routeMatcher,
+  webUrl,
+} from "./links.mjs";
 import { createPrefetches, fetchPage, loadComponents } from "./pages.mjs";
 import { newEntryKey, saveScroll, savedScroll, scrollToTarget } from "./scroll.mjs";
 import { hydrateRoute } from "./tree.mjs";
@@ -59,12 +64,13 @@ export function createRouter(initialComponents) {
     url,
     { replace = false, scroll = true, viewTransition, reload = false } = {},
   ) {
-    const target = reload ? null : routableUrl(url);
+    const requested = webUrl(url);
+    const target = reload ? null : routableUrl(requested.href);
     if (!target) {
       if (replace) {
-        location.replace(url);
+        location.replace(requested.href);
       } else {
-        location.assign(url);
+        location.assign(requested.href);
       }
       return;
     }

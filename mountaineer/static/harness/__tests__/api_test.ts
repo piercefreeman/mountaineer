@@ -543,6 +543,22 @@ describe("client router helpers", () => {
     expect(fakeWindow.location.replace).toHaveBeenCalledWith("/detail/2");
   });
 
+  it("refuses URLs that would run script instead of loading a page", async () => {
+    const router = { navigate: jest.fn(async () => {}), configure: jest.fn() };
+
+    for (const url of ["javascript:alert(1)", " JavaScript:alert(1)", "data:text/html,x"]) {
+      await expect(navigate(url)).rejects.toThrow("only follows http and https");
+      fakeWindow.__MOUNTAINEER_ROUTER__ = router;
+      await expect(navigate(url, { reload: true })).rejects.toThrow(
+        "only follows http and https",
+      );
+      delete fakeWindow.__MOUNTAINEER_ROUTER__;
+    }
+
+    expect(fakeWindow.location.assign).not.toHaveBeenCalled();
+    expect(router.navigate).not.toHaveBeenCalled();
+  });
+
   it("keeps options set before the router starts", () => {
     configureRouter({ viewTransitions: true });
     configureRouter({ prefetch: false });

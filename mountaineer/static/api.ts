@@ -330,10 +330,28 @@ const getRouter = (): MountaineerRouter | undefined =>
     ? undefined
     : (window as any).__MOUNTAINEER_ROUTER__;
 
+// Only web URLs are followed: the browser runs a javascript: URL assigned to
+// location as script, so a navigate() fed from user input, such as a ?next=
+// parameter, would otherwise be a way to run code in the app.
+const assertWebUrl = (url: string) => {
+  let target: URL;
+  try {
+    target = new URL(url, window.location.href ?? "http://localhost/");
+  } catch {
+    throw new TypeError(`navigate() was given an invalid URL: ${url}`);
+  }
+  if (target.protocol !== "http:" && target.protocol !== "https:") {
+    throw new TypeError(
+      `navigate() only follows http and https URLs, not ${target.protocol}`,
+    );
+  }
+};
+
 export const navigate = async (
   url: string,
   options?: NavigateOptions,
 ): Promise<void> => {
+  assertWebUrl(url);
   const router = getRouter();
   if (!router || options?.reload) {
     // Before hydration (or outside a Mountaineer page) fall back to a full load.

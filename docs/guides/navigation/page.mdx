@@ -172,6 +172,8 @@ const onSubmit = async () => {
 
 On a link, `data-mountaineer-replace` does the same as `replace: true`.
 
+`navigate()` throws for any URL that isn't `http:` or `https:`, such as a `javascript:` URL, because the browser would run it as script. It still follows links to other sites. Before passing it a URL that came from the user, such as a `?next=` parameter after login, check that the URL points to your own app.
+
 Two more functions come from the same module:
 
 - `prefetch(url)` fetches a page ahead of time, as hovering a link would.

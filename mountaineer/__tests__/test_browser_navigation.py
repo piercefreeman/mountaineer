@@ -9,6 +9,7 @@ tests (test_client_router.py) still pass.
 
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -20,7 +21,13 @@ from time import sleep, time
 
 import httpx
 import pytest
-from playwright.sync_api import Browser, ConsoleMessage, Page, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    ConsoleMessage,
+    Page,
+    Route,
+    sync_playwright,
+)
 
 from mountaineer.__tests__.fixtures import get_fixture_path
 from mountaineer.io import get_free_port
@@ -314,6 +321,82 @@ def test_error_tsx_replaces_only_the_failing_page(
     page.wait_for_selector("#item-title:has-text('Item 2')")
     assert page.evaluate(SAME_DOCUMENT)
     browser_page.assert_no_errors(allow="broke")
+
+
+def test_navigate_refuses_urls_that_would_run_script(
+    running_app: RunningApp, browser_page: BrowserPage
+):
+    page = browser_page.page
+    browser_page.goto(running_app.url("/"))
+    page.evaluate(MARK_DOCUMENT)
+
+    for url in ("javascript:window.__ran = true", "data:text/html,<p>x</p>"):
+        for options in ("{}", "{ reload: true }"):
+            outcome = page.evaluate(
+                f"window.__MOUNTAINEER_ROUTER__.navigate({json.dumps(url)}, {options})"
+                ".then(() => 'followed', (error) => error.message)"
+            )
+            assert "only follows http and https" in outcome
+
+    page.wait_for_timeout(200)
+    assert page.evaluate("window.__ran") is None
+    assert page.evaluate(SAME_DOCUMENT)
+    assert page.url == running_app.url("/")
+    browser_page.assert_no_errors()
+
+
+def test_bundles_from_other_origins_are_never_imported(
+    running_app: RunningApp, browser_page: BrowserPage
+):
+    page = browser_page.page
+    foreign_bundle = "https://cdn.example.test/bundle.js"
+    foreign_requests: list[str] = []
+    page.on(
+        "request",
+        lambda request: (
+            foreign_requests.append(request.url)
+            if request.url.startswith("https://cdn.example.test/")
+            else None
+        ),
+    )
+    page.route(
+        "https://cdn.example.test/**",
+        lambda route: route.fulfill(
+            content_type="text/javascript",
+            headers={"Access-Control-Allow-Origin": "*"},
+            body="window.__foreignBundleRan = true; export const components = [];",
+        ),
+    )
+
+    def tampered_navigation(route: Route) -> None:
+        # A navigation payload that points at someone else's script.
+        if route.request.headers.get("x-mountaineer-navigate") != "1":
+            route.continue_()
+            return
+        route.fulfill(
+            content_type="application/json",
+            headers={"X-Mountaineer-Navigate": "1"},
+            body=json.dumps(
+                {
+                    "head": "<title>Item 2</title>",
+                    "server_data": {},
+                    "client_imports": [foreign_bundle],
+                }
+            ),
+        )
+
+    page.route("**/items/2", tampered_navigation)
+    browser_page.goto(running_app.url("/"))
+    page.evaluate(MARK_DOCUMENT)
+
+    page.click("#nav-item-2")
+    page.wait_for_url("**/items/2")
+    wait_for_hydration(page)
+    page.wait_for_selector("#item-title:has-text('Item 2')")
+    # The router left the page to the browser instead of running the script.
+    assert not page.evaluate(SAME_DOCUMENT)
+    assert foreign_requests == []
+    browser_page.assert_no_errors()
 
 
 def _run(command: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:

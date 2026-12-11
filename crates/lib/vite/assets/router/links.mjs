@@ -28,6 +28,27 @@ export function routeMatcher(patterns) {
   };
 }
 
+/*
+ * Parses a URL that navigate() was asked to load. Only web URLs are followed:
+ * the browser runs a javascript: URL assigned to location as script, so a
+ * navigate() fed from user input, such as a ?next= parameter, would otherwise
+ * be a way to run code in the app.
+ */
+export function webUrl(url) {
+  let target;
+  try {
+    target = new URL(url, location.href);
+  } catch {
+    throw new TypeError(`navigate() was given an invalid URL: ${url}`);
+  }
+  if (target.protocol !== "http:" && target.protocol !== "https:") {
+    throw new TypeError(
+      `navigate() only follows http and https URLs, not ${target.protocol}`,
+    );
+  }
+  return target;
+}
+
 // The link a click should navigate to, or null when the browser should handle
 // the click itself.
 export function navigableAnchor(event) {
