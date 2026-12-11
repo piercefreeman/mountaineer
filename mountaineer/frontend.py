@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from hashlib import md5
+from json import loads as json_loads
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from urllib.parse import urlencode
@@ -11,7 +12,7 @@ from mountaineer.paths import ManagedViewPath
 from mountaineer.runtime import get_runtime_payload
 
 if TYPE_CHECKING:
-    from mountaineer.graph.app_graph import ControllerDefinition
+    from mountaineer.graph.app_graph import ControllerDefinition, EntryFrame
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,13 @@ class FrontendEntry:
     client_script: str | None = None
     client_imports: tuple[str, ...] = ()
     server_sourcemap: str | None = None
+    stylesheets: tuple[str, ...] = ()
+    """
+    Stylesheets that the page's components import, linked in its head.
+    """
+
+
+PAGE_STYLES_FILE = "mountaineer-styles.json"
 
 
 class BuildMetadata(BaseModel):
@@ -86,7 +94,9 @@ def _development_entry(definition: "ControllerDefinition") -> FrontendEntry:
     if payload is None or payload.dev_server_origin is None:
         raise RuntimeError("Development frontend requires the Mountaineer Vite server")
 
-    [views] = definition.get_hierarchy_view_paths()
+    frames = definition.get_entry_frames()
+    # Error boundaries only exist in the browser.
+    views = [str(frame.path) for frame in frames if not frame.error]
     script, source_map = mountaineer_rs.compile_frontend_ssr(
         str(definition.view_root),
         views,
@@ -97,7 +107,7 @@ def _development_entry(definition: "ControllerDefinition") -> FrontendEntry:
         client_imports=(
             vite_client_url(
                 payload.dev_server_origin,
-                views,
+                frames,
                 vite_style_paths(definition.view_root),
             ),
         ),
@@ -130,6 +140,22 @@ def _production_entry(
     if client_hash is None:
         client_hash = md5(client_path.read_bytes()).hexdigest()
 
+    static_dir = client_path.parent
+    styles_path = static_dir / PAGE_STYLES_FILE
+    page_styles = (
+        json_loads(styles_path.read_text()).get(client_name, [])
+        if styles_path.is_file()
+        else []
+    )
+    stylesheets = tuple(
+        f"{definition.static_url}/{name}?v="
+        + (
+            (build_metadata.static_artifact_shas.get(name) if build_metadata else None)
+            or md5((static_dir / name).read_bytes()).hexdigest()
+        )
+        for name in page_styles
+    )
+
     source_map_path = server_path.with_suffix(".js.map")
     return FrontendEntry(
         server_script=server_path.read_text(),
@@ -137,25 +163,29 @@ def _production_entry(
             source_map_path.read_text() if source_map_path.is_file() else None
         ),
         client_imports=(f"{definition.static_url}/{client_name}?v={client_hash}",),
+        stylesheets=stylesheets,
     )
 
 
 def vite_client_url(
     origin: str,
-    view_paths: list[str],
+    frames: "list[EntryFrame]",
     styles: list[Path],
 ) -> str:
     """
     Build the Vite URL that serves a controller's client entrypoint.
 
     :param origin: The Vite development server origin
-    :param view_paths: The controller view hierarchy to bundle
+    :param frames: The controller's layouts, view and error boundaries, in order
     :param styles: The stylesheets to include in the bundle
     :return: The client entrypoint URL
     """
     query = urlencode(
         [
-            *(("view", Path(path).resolve().as_posix()) for path in view_paths),
+            *(
+                ("error" if frame.error else "view", frame.path.as_posix())
+                for frame in frames
+            ),
             *(("style", style.as_posix()) for style in styles),
         ]
     )

@@ -287,16 +287,39 @@ A common convention is importing all your view paths with absolute paths (like `
 }
 ```
 
-## Client-Only Modules
+## Server rendering and `'use client'`
 
-If a component depends on browser-only APIs or third-party libraries that cannot execute during SSR, add the exact directive below at the top of the file:
+Every component renders on the server first, then hydrates in the browser. That includes components marked `'use client'`: as in Next.js, the directive is accepted, and the component still renders on the server. Mountaineer has no server components, so the directive changes nothing. Code copied from a Next.js app works without removing it.
+
+What runs on the server is the component's first render. Effects, event handlers and anything they call only run in the browser, so read `window`, `document` or `localStorage` there rather than while rendering.
+
+The server renderer is a bare V8 runtime rather than Node or a browser. Packages resolve to the builds they publish for such runtimes (the `worker`, `workerd` and `edge-light` export conditions, or their default build), never to their browser builds. Libraries such as Motion, React Flow, Recharts, Radix, react-markdown, TanStack Query, cmdk, Floating UI, react-hook-form and dnd-kit render on the server unchanged.
+
+### Components that can only render in the browser
+
+Some libraries touch the DOM while their modules load, so they can't be imported on the server at all. Load those with `clientOnly()`, Mountaineer's version of Next.js's `dynamic(() => import(...), { ssr: false })`:
 
 ```tsx
-'use client';
+import { clientOnly } from "../../.mountaineer";
+
+const Map = clientOnly(() => import("./Map"), {
+  fallback: <div className="h-64 animate-pulse" />,
+});
+
+const Page = () => <Map center={[47.6, -122.3]} />;
 ```
 
-Mountaineer will scan the import graph during bundling. If a page, layout, or imported local module contains `'use client'`, that module becomes a client boundary.
+The server renders the `fallback` and never imports the module. In the browser the module starts loading right away, and the component replaces the fallback once the page has hydrated. The module ships as its own chunk.
 
-Mountaineer treats these as client boundaries during bundling. The server bundle never executes the marked module. During SSR the boundary renders its `children` passthrough or `null`, and after hydration the browser swaps in the real client component. That preserves SSR for the surrounding tree without importing browser-only packages into the server bundle.
+> **Upgrading:** `'use client'` used to keep a module off the server. Components that relied on that to wrap browser-only libraries now need `clientOnly()` instead.
 
-The recommended pattern is to wrap browser-only libraries in a small local component marked with `'use client'`, then import that wrapper from your page or layout. Modules marked `'use client'` should export React components rather than shared utilities.
+## Stylesheets imported by components
+
+Components can import CSS, including a library's stylesheet:
+
+```tsx
+import "@xyflow/react/dist/style.css";
+import "./canvas.css";
+```
+
+The build emits the CSS that each page's components import and links it in that page's head, so it applies before the page hydrates. Client-side navigation loads a page's stylesheets before showing it, and removes those the next page doesn't use.

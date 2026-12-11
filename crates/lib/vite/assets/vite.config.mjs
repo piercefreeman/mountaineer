@@ -7,7 +7,6 @@ import {
   entrypointInputs,
   mountaineerEntrypoints,
 } from "./mountaineer-entrypoints.mjs";
-import { mountaineerUseClient } from "./mountaineer-use-client.mjs";
 
 const require = createRequire(mountaineer.toolchain_package_json);
 const projectRequire = createRequire(
@@ -47,6 +46,36 @@ const styleEntries = Object.fromEntries(
   (styleBuild?.styles ?? []).map(({ name, path }) => [name, path]),
 );
 
+// Lists, for each page entry, the stylesheets that its components import,
+// including those of the chunks it loads, so the server can link them in the
+// page's head.
+const pageStyles = {
+  name: "mountaineer:page-styles",
+  generateBundle(_, bundle) {
+    const chunks = Object.values(bundle).filter((item) => item.type === "chunk");
+    const byFile = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
+    const styles = {};
+    for (const entry of chunks.filter((chunk) => chunk.isEntry)) {
+      const css = new Set();
+      const seen = new Set();
+      const visit = (chunk) => {
+        if (!chunk || seen.has(chunk.fileName)) return;
+        seen.add(chunk.fileName);
+        // Shared chunks first, so their styles come before the page's own.
+        for (const imported of chunk.imports) visit(byFile.get(imported));
+        for (const file of chunk.viteMetadata?.importedCss ?? []) css.add(file);
+      };
+      visit(entry);
+      styles[entry.fileName] = [...css];
+    }
+    this.emitFile({
+      type: "asset",
+      fileName: "mountaineer-styles.json",
+      source: JSON.stringify(styles),
+    });
+  },
+};
+
 export default defineConfig({
   root: mountaineer.frontend_root,
   appType: "custom",
@@ -66,6 +95,21 @@ export default defineConfig({
     })),
     tsconfigPaths: true,
   },
+  // The router (a virtual module the dependency scan can't read) imports these.
+  // Pre-bundling them together up front keeps the optimizer from discovering
+  // one at runtime and re-bundling React into chunks that no longer match the
+  // ones already loaded.
+  optimizeDeps: development
+    ? {
+        include: [
+          "react",
+          "react-dom",
+          "react-dom/client",
+          "react/jsx-runtime",
+          "react/jsx-dev-runtime",
+        ],
+      }
+    : undefined,
   define: ssrBuild
     ? {
         "process.env.NODE_ENV": JSON.stringify(ssrBuild.environment),
@@ -82,8 +126,8 @@ export default defineConfig({
       : undefined,
   plugins: [
     mountaineerEntrypoints(entrypoints, ssrBuild ? "ssr" : "client"),
-    mountaineerUseClient(ssrBuild ? "ssr" : "client"),
     react(),
+    ...(clientBuild ? [pageStyles] : []),
     ...(development
       ? [
           {
@@ -96,19 +140,13 @@ export default defineConfig({
                     request.url ?? "",
                     "http://mountaineer",
                   ).searchParams;
-                  const views = params
-                    .getAll("view")
-                    .map(
-                      (view) =>
-                        `${developmentBase}@fs/${view.replaceAll("\\", "/")}`,
-                    );
-                  const styles = params
-                    .getAll("style")
-                    .map(
-                      (style) =>
-                        `${developmentBase}@fs/${style.replaceAll("\\", "/")}`,
-                    );
-                  if (views.length === 0) {
+                  // Frames in order: `view` for layouts and the page,
+                  // `error` for the error.tsx files between them.
+                  const frames = [...params]
+                    .filter(([key]) => key === "view" || key === "error")
+                    .map(([key, file]) => ({ path: file, error: key === "error" }));
+                  const styles = params.getAll("style");
+                  if (frames.length === 0) {
                     response.statusCode = 400;
                     response.end("Missing Mountaineer view");
                     return;
@@ -116,7 +154,7 @@ export default defineConfig({
 
                   response.setHeader("Content-Type", "text/javascript");
                   response.end(
-                    developmentClientSource(views, styles, developmentBase),
+                    developmentClientSource(frames, styles, developmentBase),
                   );
                 },
               );
@@ -151,6 +189,18 @@ export default defineConfig({
     ? {
         target: "webworker",
         noExternal: true,
+        resolve: {
+          // Server rendering runs in bare V8: no DOM and no Node APIs. Pick
+          // the builds packages publish for such runtimes, never their
+          // browser builds, which may touch `document` while they load.
+          conditions: [
+            "worker",
+            "workerd",
+            "edge-light",
+            "module",
+            "development|production",
+          ],
+        },
       }
     : undefined,
   build: clientBuild
@@ -163,6 +213,9 @@ export default defineConfig({
         sourcemap: "hidden",
         rolldownOptions: {
           input: entrypointInputs(clientBuild.entrypoints),
+          // The client router reads each page bundle's exported components
+          // when it navigates to that page, so entry exports must survive.
+          preserveEntrySignatures: "exports-only",
           output: {
             entryFileNames: "[name].js",
             chunkFileNames: "[name]-[hash].js",

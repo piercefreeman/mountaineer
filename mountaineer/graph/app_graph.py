@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from inspect import Parameter, signature
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Type
 
 from fastapi import APIRouter
@@ -12,6 +13,21 @@ from mountaineer.paths import ManagedViewPath
 
 if TYPE_CHECKING:
     from mountaineer.frontend import FrontendEntry
+
+
+ERROR_BOUNDARY_FILE = "error.tsx"
+
+
+@dataclass(frozen=True)
+class EntryFrame:
+    """
+    One module a page's client bundle renders: a layout, the page itself, or
+    an error.tsx that the bundle wraps in an error boundary.
+
+    """
+
+    path: Path
+    error: bool = False
 
 
 @dataclass(kw_only=True)
@@ -78,10 +94,53 @@ class ControllerDefinition:
             current_node = current_node.parent
         return parents
 
-    def get_hierarchy_view_paths(self):
-        layouts = self.get_parents()
-        layouts.reverse()
-        return [[str(layout.view_path.absolute()) for layout in layouts]]
+    def get_entry_frames(self) -> list[EntryFrame]:
+        """
+        The modules this controller's page renders, outermost first: each
+        layout above it, then its own view. An error.tsx goes just inside the
+        layout of the folder it sits in, so it catches errors from that
+        folder's page and nested folders while the folder's layout keeps
+        rendering around the error UI.
+
+        """
+        chain = self.get_parents()
+        chain.reverse()
+        *layouts, view = chain
+
+        # Plain paths: before Python 3.12, resolve() on a ManagedViewPath
+        # returns one without the view root links its other methods rely on.
+        root = Path(self.view_root).resolve()
+        view_path = Path(view.view_path).resolve()
+        view_folder = view_path.parent
+        view_is_layout = isinstance(view.controller, LayoutControllerBase)
+        layout_paths = [Path(layout.view_path).resolve() for layout in layouts]
+        layouts_by_folder = {path.parent: path for path in layout_paths}
+
+        # Folders between the views root and the view, outermost first. The
+        # root itself holds neither layouts nor error boundaries.
+        folders = [
+            folder
+            for folder in reversed([view_folder, *view_folder.parents])
+            if folder != root and folder.is_relative_to(root)
+        ]
+
+        frames: list[EntryFrame] = []
+        for folder in folders:
+            layout_path = layouts_by_folder.pop(folder, None)
+            if layout_path is not None:
+                frames.append(EntryFrame(path=layout_path))
+            error_path = folder / ERROR_BOUNDARY_FILE
+            if error_path.exists() and not (view_is_layout and folder == view_folder):
+                frames.append(EntryFrame(path=error_path, error=True))
+
+        if layouts_by_folder:
+            raise ValueError(
+                f"Layouts {sorted(map(str, layouts_by_folder.values()))} wrap "
+                f"{view_path} but aren't in a folder above it within {root}"
+            )
+
+        frames.append(EntryFrame(path=view_path))
+        return frames
 
     def clear_frontend(self, recursive: bool = True):
         self.frontend = None

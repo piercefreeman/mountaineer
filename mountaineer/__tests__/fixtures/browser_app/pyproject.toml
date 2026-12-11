@@ -1,0 +1,7 @@
+# The development server looks for a project root. The tests import this app
+# from its folder with the test environment's Python instead of installing it.
+[project]
+name = "browser-app"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["mountaineer"]

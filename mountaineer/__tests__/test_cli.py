@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import re
 import signal
@@ -58,7 +59,7 @@ def test_find_packages_with_prefix():
     }
 
 
-def test_handle_build_preserves_dynamic_import_graph_for_client_only_modules(
+def test_handle_build_renders_use_client_and_keeps_client_only_modules_off_the_server(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -88,8 +89,30 @@ def test_handle_build_preserves_dynamic_import_graph_for_client_only_modules(
             sourcemap=(ssr_dir / "client_only_controller.js.map").read_text(),
         )
     )
+    # Rendering didn't run the browser-only module, which touches `document`
+    # while it loads: clientOnly() renders its fallback on the server instead.
     assert "<h1>Client Only Test</h1>" in html
-    assert "Loading browser-only component" not in html
+    assert "Loading browser-only component..." in html
+    assert "browser-only-client" not in html
+    # "use client" components render on the server, as in Next.js.
+    assert "client-counter:<!-- -->0" in html
+    # Server rendering resolves packages to their portable builds, never to the
+    # browser build that needs a DOM.
+    assert "build:<!-- -->portable" in html
+
+    # CSS imported by the page's components is listed for its head.
+    page_styles = json.loads((static_dir / "mountaineer-styles.json").read_text())
+    [stylesheet] = page_styles["client_only_controller.js"]
+    assert "outline-offset:7px" in (static_dir / stylesheet).read_text()
+
+    # The browser-only module ships as its own chunk, loaded on demand.
+    page_bundle = (static_dir / "client_only_controller.js").read_text()
+    assert "browser-only-client" not in page_bundle
+    assert any(
+        "browser-only-client" in path.read_text()
+        for path in static_dir.glob("*.js")
+        if path.name != "client_only_controller.js"
+    )
 
 
 async def check_server_ready(port: int, timeout: int = 20):
@@ -314,15 +337,24 @@ controller.register(ClientOnlyController())
     (app_dir / "page.tsx").write_text(
         """
 import React from "react";
-import ClientOnlyWrapper from "./ClientOnlyWrapper";
+import { build } from "condition-probe";
+import { clientOnly } from "../../.mountaineer";
+import ClientCounter from "./ClientCounter";
+import "./page.css";
 import { sharedClientValue } from "./sharedClientValue";
+
+const BrowserOnly = clientOnly(() => import("./BrowserOnlyClient"), {
+  fallback: <div>Loading browser-only component...</div>,
+});
 
 const ClientOnlyPage = () => {
   return (
     <div>
       <h1>Client Only Test</h1>
       <span>{sharedClientValue}</span>
-      <ClientOnlyWrapper />
+      <ClientCounter />
+      <BrowserOnly />
+      <p>build:{build}</p>
     </div>
   );
 };
@@ -332,30 +364,19 @@ export default ClientOnlyPage;
         + "\n"
     )
 
-    (app_dir / "ClientOnlyWrapper.tsx").write_text(
+    # Marked like a Next.js client component, which still renders on the server.
+    (app_dir / "ClientCounter.tsx").write_text(
         """
 "use client";
 
-import React, { type ComponentType, useEffect, useState } from "react";
+import React, { useState } from "react";
 
-const ClientOnlyWrapper = () => {
-  const [ClientOnlyComponent, setClientOnlyComponent] =
-    useState<ComponentType | null>(null);
-
-  useEffect(() => {
-    import("./BrowserOnlyClient").then((module) => {
-      setClientOnlyComponent(() => module.default);
-    });
-  }, []);
-
-  if (!ClientOnlyComponent) {
-    return <div>Loading browser-only component...</div>;
-  }
-
-  return <ClientOnlyComponent />;
+const ClientCounter = () => {
+  const [count] = useState(0);
+  return <p>client-counter:{count}</p>;
 };
 
-export default ClientOnlyWrapper;
+export default ClientCounter;
 """.strip()
         + "\n"
     )
@@ -376,6 +397,26 @@ export default BrowserOnlyClient;
 """.strip()
         + "\n"
     )
+
+    (app_dir / "page.css").write_text(".client-only-marker { outline-offset: 7px; }\n")
+
+    # A package with a browser build that touches the DOM while it loads, and a
+    # portable build for everything else.
+    probe_package = views_dir / "node_modules" / "condition-probe"
+    probe_package.mkdir(parents=True)
+    (probe_package / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "condition-probe",
+                "type": "module",
+                "exports": {"browser": "./dom.js", "default": "./portable.js"},
+            }
+        )
+    )
+    (probe_package / "dom.js").write_text(
+        'document.createElement("i");\nexport const build = "browser";\n'
+    )
+    (probe_package / "portable.js").write_text('export const build = "portable";\n')
 
     (app_dir / "sharedClientValue.ts").write_text(
         """

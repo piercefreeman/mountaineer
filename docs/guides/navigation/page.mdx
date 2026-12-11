@@ -1,0 +1,217 @@
+# Page Navigation
+
+By default, clicking a link to another page of your app doesn't load a new document. Instead, a client router shared by every page bundle fetches the next page's render data as JSON from the same URL, loads that page's bundle, and re-renders the React tree that's already on screen.
+
+Layouts that both pages render stay mounted. Their state, effects and anything they started (a websocket, a timer, an audio player) carry over, and they receive the render data the server sent for the new page. Only the components below them are swapped.
+
+The router also handles the back and forward buttons, restores each page's scroll position, and updates the `<title>` and other head tags from the page's metadata. When the next page needs stylesheets the current one doesn't have, they finish loading before the page is shown.
+
+None of this needs setup. Ordinary `<a href>` tags and links from the [link generator](/guides/links) go through the router. [Prefetching](#prefetching) is on by default and [view transitions](#view-transitions) are off.
+
+## What stays mounted
+
+Mountaineer matches layouts by component and by position in the layout chain:
+
+```
+views/app/
+├── layout.tsx           # stays mounted on every page below app/
+├── home/page.tsx
+└── settings/
+    ├── layout.tsx       # stays mounted between settings pages
+    ├── profile/page.tsx
+    └── billing/page.tsx
+```
+
+Going from `/settings/profile` to `/settings/billing` keeps both layouts and replaces only the page. Going from `/settings/profile` to `/home` keeps `app/layout.tsx` and unmounts the settings layout.
+
+The page component remounts when the path changes, so `/detail/1` → `/detail/2` starts the page with fresh state. When only the query string changes, the page stays mounted and re-renders with its new data.
+
+A layout's mount effects (those with an empty dependency list) don't run again between pages, because the layout isn't remounted. If an effect needs to react to the page changing, read the location with [`useLocation()`](#reading-the-location) and list it in the effect's dependencies.
+
+## Which links the router handles
+
+The router handles a click on an `<a href>` when the link goes to a page of your app on the same origin. It leaves the click to the browser when:
+
+- the link has a `target` other than `_self`, a `download` attribute, or `rel="external"`,
+- a modifier key is held, or it isn't a left click,
+- the link only changes the `#fragment` of the current page,
+- the URL isn't a page from your app's own build: a plain FastAPI route like `/logout`, a file download, or a page from a plugin that ships its own bundle,
+- the link is inside an element with `data-mountaineer-reload` (see below).
+
+The router never fetches or prefetches a URL that isn't a page from your app's own build, so a link to a route with side effects only runs when the browser follows it.
+
+## Loading new documents instead
+
+You can opt out of client navigation for one link, a section of your app, or all of it. Links you opt out behave like links on a site with no JavaScript: the browser requests the URL and loads whatever comes back.
+
+### One link
+
+Add `data-mountaineer-reload` to the link:
+
+```tsx
+<a href="/logout" data-mountaineer-reload>Log out</a>
+```
+
+### A section of your app
+
+`data-mountaineer-reload` also works on any element that contains links. Every link inside it loads a new document, so wrapping a layout's contents covers every page that uses that layout. Set the attribute to `"false"` on an element further in to give those links back to the router:
+
+```tsx title="views/app/admin/layout.tsx"
+export default function AdminLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <div data-mountaineer-reload>
+      {children}
+      <footer data-mountaineer-reload="false">
+        <a href="/">Back to the app</a>
+      </footer>
+    </div>
+  );
+}
+```
+
+### The whole app
+
+Put the attribute on the outermost element of your root layout:
+
+```tsx title="views/app/layout.tsx"
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return <div data-mountaineer-reload>{children}</div>;
+}
+```
+
+Every link click now loads a new document, and links are no longer prefetched. The router script still loads with each page, but it leaves clicks alone. `navigate()` calls still go through the router. To load a new document from code, pass `reload: true`:
+
+```tsx
+import { navigate } from "../.mountaineer";
+
+await navigate("/billing", { reload: true });
+```
+
+### When the router loads a new document on its own
+
+Even with client navigation on, the router lets the browser load the page when it can't show it in place:
+
+- the server answers with an error, a redirect to a URL that isn't a page, or a response that isn't a page's render data,
+- the request fails, for example on a network error,
+- the server was redeployed and the page's bundle no longer matches the one already running,
+- a page throws while rendering after a client navigation and no `error.tsx` catches it (see [Errors](/guides/errors)).
+
+## Prefetching
+
+Hovering over or focusing a link fetches its page's render data and bundle in the background. A click within 10 seconds of the prefetch starting uses that result, waiting for it if it's still in flight, instead of making a second request.
+
+Prefetching calls `render()` on the server for the page and its layouts whenever a link is hovered or focused, whether or not the user goes on to click it. Turn it off for a link whose `render()` shouldn't run until the click, such as one that records a view:
+
+```tsx
+<a href={link} data-mountaineer-prefetch="false">Open report</a>
+```
+
+To turn it off everywhere, call `configureRouter` at the top level of your root layout's module:
+
+```tsx
+import { configureRouter } from "../.mountaineer";
+
+configureRouter({ prefetch: false });
+```
+
+## View transitions
+
+Navigations can run inside the browser's [View Transitions API](https://developer.mozilla.org/en-US/docs/Web/API/View_Transition_API). This is off by default. Turn it on for every navigation with `configureRouter`, or for one link with `data-mountaineer-view-transition`:
+
+```tsx
+import { configureRouter } from "../.mountaineer";
+
+configureRouter({ viewTransitions: true });
+```
+
+```tsx
+<a href={link} data-mountaineer-view-transition>Next step</a>
+```
+
+Elements with the same `view-transition-name` on both pages, such as a sidebar's active highlight, then move from one position to the other. Browsers without the API swap the page immediately.
+
+While a transition runs, each named element is drawn as its own layer above the rest of the page. A highlight that sits behind text, like the pill behind an active tab, will cover that text until the transition ends. To keep the text visible, name the text too and stack it above the highlight:
+
+```css
+::view-transition-group(nav-pill) {
+  z-index: 1;
+}
+
+::view-transition-group(*.label) {
+  z-index: 2;
+}
+```
+
+```tsx
+<span style={{ viewTransitionName: "nav-label-home", viewTransitionClass: "label" }}>
+  Home
+</span>
+```
+
+## Navigating from code
+
+`navigate()` goes through the router, the same as a link click. Call it when you're ready to leave the page, for example once an exit animation finishes:
+
+```tsx
+import { navigate } from "../.mountaineer";
+
+const onSubmit = async () => {
+  await playExitAnimation();
+  await navigate(serverState.linkGenerator.briefController({}));
+};
+```
+
+`navigate()` accepts these options:
+
+| Option | Effect |
+| --- | --- |
+| `replace: true` | Replace the current history entry instead of adding one. |
+| `scroll: false` | Keep the current scroll position instead of scrolling to the top (or to the URL's `#fragment`). |
+| `viewTransition: true` | Run this navigation as a view transition. |
+| `reload: true` | Load the URL as a new document. |
+
+On a link, `data-mountaineer-replace` does the same as `replace: true`.
+
+`navigate()` throws for any URL that isn't `http:` or `https:`, such as a `javascript:` URL, because the browser would run it as script. It still follows links to other sites. Before passing it a URL that came from the user, such as a `?next=` parameter after login, check that the URL points to your own app.
+
+Two more functions come from the same module:
+
+- `prefetch(url)` fetches a page ahead of time, as hovering a link would.
+- `refresh()` fetches the current page's render data again and re-renders it in place. Scroll position and every mounted component are kept. Use it after something outside an action changed the page's data.
+
+## Reading the location
+
+`useLocation()` returns where the current page lives, and `useNavigationPending()` returns whether a navigation is in progress:
+
+```tsx
+import { useLocation, useNavigationPending } from "../.mountaineer";
+
+const Sidebar = () => {
+  // On /goals/42/workspace?room=general:
+  const { pathname, route, params, searchParams } = useLocation();
+  // pathname      "/goals/42/workspace"
+  // route         "/goals/{goal_id}/workspace"
+  // params        { goal_id: "42" }
+  // searchParams  .get("room") === "general"
+  const pending = useNavigationPending();
+  ...
+};
+```
+
+The server sends the location with the page's render data, so `useLocation()` returns the same values during server rendering, hydration and every later navigation, and updates in the same render that shows the next page. Layouts are the main place to use these hooks, for example to highlight the active link, because a layout stays mounted across pages and its own render data doesn't say which page is showing.
+
+`useNavigationPending()` is `true` from the moment a navigation starts until the next page is on screen, or until the document unloads when the router falls back to a full load. Use it to drive a progress bar. It's always `false` during server rendering and hydration.
+
+`searchParams` supports `get`, `getAll`, `has`, `keys` and `entries`. It works during server rendering, where `URLSearchParams` isn't available. The location doesn't include the URL's `#fragment`, which browsers never send to the server.
+
+## Router events
+
+The router dispatches events on `window` that code outside React can listen for:
+
+| Event | When |
+| --- | --- |
+| `mountaineer:navigate-start` | A navigation begins. `event.detail.url` is the target. |
+| `mountaineer:navigate-end` | The next page is on screen. `event.detail.url` is the final URL, after any redirect. |
+| `mountaineer:navigate-pending` | The pending state changes. `event.detail.pending` is the new value. |
+
+These fire for link clicks, `navigate()`, back and forward, and `refresh()`. When the router hands a navigation to the browser, `navigate-end` never fires; `navigate()` with `reload: true` or a URL the router doesn't handle fires none of them.

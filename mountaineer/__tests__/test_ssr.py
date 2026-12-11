@@ -154,3 +154,18 @@ def test_render_ssr_sync_is_deprecated_but_still_renders():
             {"name": "sync"},
         )
     assert html == "<p>sync</p>"
+
+
+@pytest.mark.asyncio
+async def test_ssr_supports_queue_microtask_during_module_load():
+    # Motion schedules its frame batcher this way as soon as it is imported.
+    script = """
+    var log = [];
+    queueMicrotask(() => log.push("microtask"));
+    log.push("module");
+    var SSR = { x: () => log.join(",") };
+    """
+
+    rendered = await render_ssr_async(script, {}, hard_timeout=5)
+
+    assert rendered == "module,microtask"

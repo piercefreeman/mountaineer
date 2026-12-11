@@ -1,5 +1,6 @@
 import warnings
 from collections import defaultdict
+from contextvars import ContextVar
 from functools import partial, wraps
 from hashlib import md5
 from html import escape
@@ -20,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from inflection import underscore
 from pydantic import BaseModel
 from starlette.routing import BaseRoute
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mountaineer.actions import (
     FunctionActionType,
@@ -37,7 +39,12 @@ from mountaineer.exceptions import (
     RequestValidationError,
     RequestValidationFailure,
 )
-from mountaineer.frontend import BuildMetadata, resolve_frontend, vite_stylesheets
+from mountaineer.frontend import (
+    BuildMetadata,
+    FrontendEntry,
+    resolve_frontend,
+    vite_stylesheets,
+)
 from mountaineer.graph.app_graph import AppGraph, ControllerDefinition, ControllerRoute
 from mountaineer.logging import LOGGER, debug_log_artifact
 from mountaineer.paths import ManagedViewPath, resolve_package_path
@@ -45,6 +52,59 @@ from mountaineer.plugin import MountaineerPlugin
 from mountaineer.render import LinkAttribute, Metadata, RenderBase, RenderNull
 from mountaineer.runtime import get_runtime_payload
 from mountaineer.ssr import render_ssr_async, render_ssr_blocking
+
+NAVIGATION_HEADER = "X-Mountaineer-Navigate"
+"""
+Request header the client router sends to fetch a page as JSON, and response
+header that marks such a payload.
+
+"""
+
+navigation_request: ContextVar[bool] = ContextVar(
+    "mountaineer_navigation_request", default=False
+)
+
+_request_scope: ContextVar[Scope | None] = ContextVar(
+    "mountaineer_request_scope", default=None
+)
+
+LOCATION_KEY = "$location"
+"""
+Key of the page location in SERVER_DATA. `$` can't appear in a Python class
+name, so it never collides with a controller's render data.
+
+"""
+
+
+class _NavigationRequestMiddleware:
+    """
+    Records whether the current request came from the client router, so page
+    routes can answer it with JSON, and keeps the request scope for the page
+    location sent to the client. A middleware, rather than a Request parameter
+    on the route, leaves render() signatures untouched: FastAPI only fills one
+    Request parameter per route, and render() may declare its own.
+
+    """
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        header = NAVIGATION_HEADER.lower().encode()
+        is_navigation = any(
+            key == header and value == b"1" for key, value in scope["headers"]
+        )
+        token = navigation_request.set(is_navigation)
+        # Routing adds the matched path params to this same scope dict.
+        scope_token = _request_scope.set(scope)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _request_scope.reset(scope_token)
+            navigation_request.reset(token)
 
 
 class ExceptionSchema(BaseModel):
@@ -176,6 +236,7 @@ class AppController:
         self.app.exception_handler(APIException)(self._handle_exception)
 
         self.app.openapi = self.generate_openapi  # type: ignore
+        self.app.add_middleware(_NavigationRequestMiddleware)
 
         self.path_to_layout: dict[str, ControllerDefinition] = {}
 
@@ -534,21 +595,110 @@ class AppController:
             controller_definition,
             build_metadata=self.get_build_metadata(),
         )
+        location = self._page_location(controller_definition)
+        if navigation_request.get():
+            return self._navigation_response(
+                frontend, controller_output, render_output, location=location
+            )
+
         html = await self.compile_html_async(
             frontend.server_script,
             controller_output,
             render_output,
+            location=location,
             inline_client_script=frontend.client_script,
             external_client_imports=(
                 list(frontend.client_imports) if frontend.client_imports else None
             ),
             sourcemap=frontend.server_sourcemap,
+            client_routes=self._client_routes(controller_definition),
+            stylesheets=frontend.stylesheets,
         )
 
         LOGGER.debug(
             f"Controller {controller.__class__.__name__} load time took {(monotonic_ns() - start) / 1e9}"
         )
+        # The same URL also answers navigations with JSON, so caches must key
+        # on the header that picks between them.
+        html.headers["Vary"] = NAVIGATION_HEADER
         return html
+
+    def _page_location(self, definition: ControllerDefinition) -> dict[str, Any] | None:
+        """
+        Where the page being rendered lives: its path, query string, URL pattern
+        and path params. Sent with the render data, so the client's location
+        hooks read the same values during server rendering, hydration and every
+        later navigation.
+
+        """
+        scope = _request_scope.get()
+        if scope is None:
+            return None
+        query = scope.get("query_string", b"").decode("latin-1")
+        return {
+            "pathname": scope["path"],
+            "search": f"?{query}" if query else "",
+            "route": definition.controller.url,
+            "params": {
+                key: str(value) for key, value in scope.get("path_params", {}).items()
+            },
+        }
+
+    def _client_routes(self, definition: ControllerDefinition) -> list[str]:
+        """
+        URL patterns of the pages that share a client bundle build with this one.
+        Only these can be shown in place: the router leaves every other link,
+        including plain FastAPI routes, to the browser, so it never requests them
+        on its own.
+
+        """
+        return sorted(
+            {
+                node.controller.url
+                for node in self.graph.controllers
+                if node.static_url == definition.static_url
+                and node.route is not None
+                and node.route.render_router is not None
+            }
+        )
+
+    def _navigation_response(
+        self,
+        frontend: FrontendEntry,
+        page_metadata: RenderBase,
+        all_render: dict[str, RenderBase],
+        *,
+        location: dict[str, Any] | None = None,
+    ) -> JSONResponse:
+        """
+        Builds what the client router needs to show a page without loading a new
+        document: the render data for every controller in the page's hierarchy,
+        the page's head tags, and the bundle that holds its components.
+
+        """
+        if not frontend.client_imports:
+            raise ValueError(
+                "Client-side navigation requires an external client bundle"
+            )
+
+        header_str, server_data_json = self._prepare_html(
+            page_metadata,
+            all_render,
+            location=location,
+            stylesheets=frontend.stylesheets,
+        )
+        return JSONResponse(
+            {
+                "head": header_str,
+                "server_data": json_loads(server_data_json),
+                "client_imports": list(frontend.client_imports),
+            },
+            headers={
+                NAVIGATION_HEADER: "1",
+                "Vary": NAVIGATION_HEADER,
+                "Cache-Control": "no-store",
+            },
+        )
 
     async def compile_html_async(
         self,
@@ -559,14 +709,24 @@ class AppController:
         inline_client_script: str | None = None,
         external_client_imports: list[str] | None = None,
         sourcemap: str | None = None,
+        client_routes: list[str] | None = None,
+        location: dict[str, Any] | None = None,
+        stylesheets: tuple[str, ...] = (),
     ) -> HTMLResponse:
         """
         Compiles the HTML for a given page, with all the controller-returned
         values hydrated into the page. Server rendering runs on the SSR render
         thread, so the event loop stays free while the page renders.
 
+        :param client_routes: URL patterns of the pages the client router may
+            open in place. Links to any other URL load a new document.
+        :param location: The page's location, read by the client's location hooks.
+        :param stylesheets: Stylesheets the page's components import.
+
         """
-        header_str, server_data_json = self._prepare_html(page_metadata, all_render)
+        header_str, server_data_json = self._prepare_html(
+            page_metadata, all_render, location=location, stylesheets=stylesheets
+        )
         ssr_html = await render_ssr_async(
             server_script,
             server_data_json,
@@ -580,6 +740,7 @@ class AppController:
             ssr_html,
             inline_client_script=inline_client_script,
             external_client_imports=external_client_imports,
+            client_routes=client_routes,
         )
 
     def compile_html(
@@ -623,6 +784,9 @@ class AppController:
         self,
         page_metadata: RenderBase,
         all_render: dict[str, RenderBase],
+        *,
+        location: dict[str, Any] | None = None,
+        stylesheets: tuple[str, ...] = (),
     ) -> tuple[str, str]:
         """
         Builds the page header and serializes the render data once, so the same JSON
@@ -678,14 +842,20 @@ class AppController:
             f'data-vite-dev-id="{escape(vite_id, quote=True)}" />'
             for href, vite_id in dev_stylesheets
         )
+        # Inside the head markers, so client navigation swaps them with the page.
+        header_tags.extend(
+            f'<link rel="stylesheet" href="{escape(href, quote=True)}" />'
+            for href in stylesheets
+        )
         header_str = "\n".join(header_tags)
 
-        server_data_json = json_dumps(
-            {
-                render_key: context.model_dump(mode="json")
-                for render_key, context in all_render.items()
-            }
-        )
+        server_data: dict[str, Any] = {
+            render_key: context.model_dump(mode="json")
+            for render_key, context in all_render.items()
+        }
+        if location is not None:
+            server_data[LOCATION_KEY] = location
+        server_data_json = json_dumps(server_data)
         return header_str, server_data_json
 
     def _assemble_html(
@@ -696,6 +866,7 @@ class AppController:
         *,
         inline_client_script: str | None = None,
         external_client_imports: list[str] | None = None,
+        client_routes: list[str] | None = None,
     ) -> HTMLResponse:
         # Before building up the inline client script, log it to the temp directory
         # so we can inspect it in the debugger
@@ -741,16 +912,28 @@ class AppController:
         # HTML parses script end tags even inside JSON strings. Escaping "<"
         # prevents tag/comment boundaries while preserving the JavaScript value.
         escaped_server_data = server_data_json.replace("<", "\\u003c")
+        routes_script = (
+            "var MOUNTAINEER_ROUTES = "
+            + json_dumps(client_routes).replace("<", "\\u003c")
+            + ";"
+            if client_routes is not None
+            else ""
+        )
 
+        # The client router swaps the tags between the two markers when it
+        # navigates to a page with different metadata.
         page_contents = f"""
         <html>
         <head>
+        <meta name="mountaineer-head" content="start" />
         {header_str}
+        <meta name="mountaineer-head" content="end" />
         </head>
         <body>
         <div id="root">{ssr_html}</div>
         <script type="text/javascript">
         var SERVER_DATA = {escaped_server_data};
+        {routes_script}
         </script>
         {client_import}
         </body>

@@ -20,8 +20,8 @@ pub(super) fn local_use_server(view: &View, global_root: &Path) -> Result<Vec<St
         .collect::<Vec<_>>();
 
     let mut imports = vec![
-        "import React, { useCallback, useMemo, useState } from 'react';".into(),
-        format!("import {{ applySideEffect }} from '{api}';"),
+        "import React, { useCallback, useEffect, useMemo, useState } from 'react';".into(),
+        format!("import {{ applySideEffect, subscribeServerData }} from '{api}';"),
         format!("import LinkGenerator from '{links}';"),
         format!(
             "import {{ {render}, {} }} from '{controllers}';",
@@ -70,7 +70,8 @@ pub(super) fn local_use_server(view: &View, global_root: &Path) -> Result<Vec<St
         ),
         format!("export type {optional} = Partial<{render}>;"),
         format!(
-            "export const useServer = (): ServerState => {{\n  const [serverState, setServerState] = useState(SERVER_DATA.{} as {render});\n\n  const setControllerState = useCallback((payload: {optional}) => {{\n    setServerState((state) => ({{\n      ...state,\n      ...payload,\n    }}));\n  }}, []);\n\n{}\n\n  return useMemo((): ServerState => ({{\n{}\n  }}), [{}]);\n}};",
+            "export const useServer = (): ServerState => {{\n  const [serverState, setServerState] = useState(SERVER_DATA.{} as {render});\n\n  useEffect(\n    () => subscribeServerData<{render}>('{}', setServerState),\n    [],\n  );\n\n  const setControllerState = useCallback((payload: {optional}) => {{\n    setServerState((state) => ({{\n      ...state,\n      ...payload,\n    }}));\n  }}, []);\n\n{}\n\n  return useMemo((): ServerState => ({{\n{}\n  }}), [{}]);\n}};",
+            view.server_key,
             view.server_key,
             wrappers.join("\n\n"),
             response.join(",\n"),

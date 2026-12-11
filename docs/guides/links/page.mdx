@@ -69,3 +69,7 @@ const href = serverState.linkGenerator.searchController({
 
 // /search?query=mountaineer&tags=docs&tags=plugins
 ```
+
+## Following links
+
+Clicking one of these links doesn't load a new document. Mountaineer's client router fetches the next page's data and swaps in the new page, leaving the layouts both pages share mounted. See [Page Navigation](/guides/navigation) for details, including how to navigate from code and how to make some links load a new document instead.

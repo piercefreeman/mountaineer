@@ -32,7 +32,25 @@ const FRONTEND_TOOLCHAIN_PACKAGE_JSON: &str = r#"{
 "#;
 const VITE_CONFIG: &str = include_str!("../assets/vite.config.mjs");
 const ENTRYPOINTS: &str = include_str!("../assets/entrypoints.mjs");
-const USE_CLIENT: &str = include_str!("../assets/use-client.mjs");
+macro_rules! router_file {
+    ($name:literal) => {
+        ($name, include_str!(concat!("../assets/router/", $name)))
+    };
+}
+
+/// The client router's modules, written to `mountaineer-router/`.
+const ROUTER_FILES: &[(&str, &str)] = &[
+    router_file!("index.mjs"),
+    router_file!("instance.mjs"),
+    router_file!("navigation.mjs"),
+    router_file!("pages.mjs"),
+    router_file!("tree.mjs"),
+    router_file!("boundaries.mjs"),
+    router_file!("head.mjs"),
+    router_file!("links.mjs"),
+    router_file!("scroll.mjs"),
+    router_file!("events.mjs"),
+];
 
 /// Error returned by the Vite component.
 #[derive(Debug, thiserror::Error)]
@@ -63,14 +81,36 @@ pub struct DevelopmentConfig {
     pub base: String,
 }
 
-/// One named Mountaineer page and its ordered layout hierarchy.
+/// One named Mountaineer page and the modules it renders.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Entrypoint {
     /// Stable output filename stem.
     pub name: String,
 
-    /// Component paths ordered from outermost layout to page.
-    pub views: Vec<PathBuf>,
+    /// Modules ordered from outermost layout to page, with the error.tsx
+    /// boundaries that cover them in between.
+    pub frames: Vec<EntryFrame>,
+}
+
+/// One module in a page entrypoint.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct EntryFrame {
+    /// Absolute path to the component's source file.
+    pub path: PathBuf,
+
+    /// Whether the module is an error.tsx, rendered as an error boundary
+    /// around the frames after it. Server rendering leaves these out.
+    pub error: bool,
+}
+
+impl EntryFrame {
+    /// A layout or page.
+    pub fn view(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            error: false,
+        }
+    }
 }
 
 /// A named stylesheet entry for a Vite build.
@@ -305,7 +345,7 @@ pub async fn compile_ssr(config: SsrConfig) -> Result<CompiledSsr> {
     let frontend_root = config.frontend_root.canonicalize()?;
     let entrypoint = prepare_entrypoint(Entrypoint {
         name: "entrypoint".to_string(),
-        views: config.views,
+        frames: config.views.into_iter().map(EntryFrame::view).collect(),
     })?;
     let toolchain_root = ensure_frontend_toolchain(&frontend_root).await?;
     let javascript_runtime = javascript_runtime().await?;
@@ -439,10 +479,11 @@ fn write_config(directory: &TempDir, config: Config<'_>) -> Result<()> {
         directory.path().join("mountaineer-entrypoints.mjs"),
         ENTRYPOINTS,
     )?;
-    fs::write(
-        directory.path().join("mountaineer-use-client.mjs"),
-        USE_CLIENT,
-    )?;
+    let router_directory = directory.path().join("mountaineer-router");
+    fs::create_dir_all(&router_directory)?;
+    for (name, source) in ROUTER_FILES {
+        fs::write(router_directory.join(name), source)?;
+    }
     fs::write(
         directory.path().join("mountaineer-vite.config.mjs"),
         format!(
@@ -505,16 +546,30 @@ fn prepare_entrypoints(entrypoints: Vec<Entrypoint>) -> Result<Vec<Entrypoint>> 
 
 fn prepare_entrypoint(mut entrypoint: Entrypoint) -> Result<Entrypoint> {
     validate_name("frontend entrypoint", &entrypoint.name)?;
-    if entrypoint.views.is_empty() {
-        return Err(Error::Invalid(format!(
-            "frontend entrypoint {:?} has no views",
-            entrypoint.name
-        )));
+    match entrypoint.frames.last() {
+        None => {
+            return Err(Error::Invalid(format!(
+                "frontend entrypoint {:?} has no views",
+                entrypoint.name
+            )));
+        }
+        Some(page) if page.error => {
+            return Err(Error::Invalid(format!(
+                "frontend entrypoint {:?} ends with an error boundary instead of a page",
+                entrypoint.name
+            )));
+        }
+        Some(_) => {}
     }
-    entrypoint.views = entrypoint
-        .views
+    entrypoint.frames = entrypoint
+        .frames
         .into_iter()
-        .map(|view| view.canonicalize().map_err(Error::from))
+        .map(|frame| {
+            Ok(EntryFrame {
+                path: frame.path.canonicalize()?,
+                error: frame.error,
+            })
+        })
         .collect::<Result<_>>()?;
     Ok(entrypoint)
 }
@@ -811,6 +866,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_router_module_is_written_out() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/router");
+        let mut on_disk: Vec<String> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        let mut embedded: Vec<String> = ROUTER_FILES
+            .iter()
+            .map(|(name, _)| name.to_string())
+            .collect();
+        on_disk.sort();
+        embedded.sort();
+        assert_eq!(on_disk, embedded);
+    }
+
+    #[test]
     fn frontend_toolchain_prefers_the_projects_package_manager() {
         let frontend = tempfile::tempdir().unwrap();
         fs::write(
@@ -830,7 +901,7 @@ mod tests {
     fn entrypoint_names_cannot_escape_the_output_directory() {
         let error = prepare_entrypoint(Entrypoint {
             name: "../outside".to_string(),
-            views: vec![PathBuf::from("page.tsx")],
+            frames: vec![EntryFrame::view("page.tsx")],
         })
         .unwrap_err();
 

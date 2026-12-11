@@ -132,4 +132,44 @@ describe("generated useServer integration", () => {
       root.unmount();
     });
   });
+
+  it("takes new render data from a client-side navigation", async () => {
+    let latestState: any;
+
+    function Probe() {
+      latestState = useServer();
+      return null;
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(React.createElement(Probe));
+    });
+    const actions = latestState.increment_count;
+
+    // The router broadcasts the render data of every controller on the next
+    // page; a mounted controller only takes its own entry.
+    await act(async () => {
+      window.dispatchEvent(
+        new window.CustomEvent("mountaineer:server-data", {
+          detail: {
+            HomeController: { current_count: 41, render_token: 99 },
+            DetailController: { item_id: "other" },
+          },
+        }),
+      );
+    });
+
+    expect(latestState.current_count).toBe(41);
+    expect(latestState.render_token).toBe(99);
+    expect(latestState.item_id).toBeUndefined();
+    expect(latestState.increment_count).toBe(actions);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });

@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 from fastapi import Request
 
-from mountaineer.app import AppController
+from mountaineer.app import AppController, navigation_request
 from mountaineer.client_builder.builder import APIBuilder
 from mountaineer.logging import log_time_duration, setup_internal_logger
 from mountaineer.plugin import MountaineerPlugin
@@ -102,6 +102,9 @@ class IsolatedAppContext:
             "Exception controller took to render the exception page",
             warning_threshold=0.5,
         ):
+            # Always a full document, even if the failing request was a client
+            # navigation: the router then loads it in place of the page.
+            navigation_request.set(False)
             return await self.exception_controller._definition.route.view_route(  # type: ignore
                 exception=str(exc),
                 stack="".join(format_exception(exc)),

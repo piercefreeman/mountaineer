@@ -1,7 +1,8 @@
 use log::debug;
 use mountaineer_ssr::Error as SsrError;
 use mountaineer_vite::{
-    Entrypoint, ProductionConfig as FrontendProductionConfig, SsrConfig as FrontendSsrConfig,
+    EntryFrame, Entrypoint, ProductionConfig as FrontendProductionConfig,
+    SsrConfig as FrontendSsrConfig,
 };
 use pyo3::exceptions::{PyConnectionAbortedError, PyRuntimeError, PySystemExit, PyValueError};
 use pyo3::prelude::*;
@@ -74,7 +75,7 @@ fn build_frontend(
     frontend_root: String,
     client_output_dir: String,
     ssr_output_dir: String,
-    entrypoints: Vec<(String, Vec<String>)>,
+    entrypoints: Vec<(String, Vec<(String, bool)>)>,
     styles: Vec<String>,
     minify: bool,
 ) -> PyResult<()> {
@@ -88,9 +89,15 @@ fn build_frontend(
                 ssr_output_dir: ssr_output_dir.into(),
                 entrypoints: entrypoints
                     .into_iter()
-                    .map(|(name, views)| Entrypoint {
+                    .map(|(name, frames)| Entrypoint {
                         name,
-                        views: views.into_iter().map(Into::into).collect(),
+                        frames: frames
+                            .into_iter()
+                            .map(|(path, error)| EntryFrame {
+                                path: path.into(),
+                                error,
+                            })
+                            .collect(),
                     })
                     .collect(),
                 styles: styles.into_iter().map(Into::into).collect(),

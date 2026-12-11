@@ -428,6 +428,15 @@ jobs:
       - name: Install dependencies
         run: make install-deps-lib
 
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+
+      - name: Install Chromium for browser tests
+        run: uv run playwright install --with-deps chromium
+
       - name: Run tests
         timeout-minutes: 10
         run: make test-lib-integrations

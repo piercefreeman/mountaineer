@@ -137,9 +137,14 @@ async def handle_build(
     ]
 
     entrypoints = [
-        (controller_definition.controller.script_name, view_paths)
+        (
+            controller_definition.controller.script_name,
+            [
+                (str(frame.path), frame.error)
+                for frame in controller_definition.get_entry_frames()
+            ],
+        )
         for controller_definition in build_controllers
-        for view_paths in controller_definition.get_hierarchy_view_paths()
     ]
 
     if not entrypoints:

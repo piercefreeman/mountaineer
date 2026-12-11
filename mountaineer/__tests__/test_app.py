@@ -3,6 +3,7 @@ from html.parser import HTMLParser
 from inspect import signature
 from json import dumps as json_dumps, loads as json_loads
 from pathlib import Path
+from re import search as re_search
 from unittest.mock import patch
 
 import pytest
@@ -636,3 +637,110 @@ def test_invalidate_view_ignores_files_outside_view_root(tmp_path: Path):
     )
     app.invalidate_view(outside_file)
     assert controller_definition.frontend is not None
+
+
+def test_page_route_answers_client_navigation_with_json(tmp_path: Path):
+    view_root = tmp_path / "views"
+    (view_root / "app" / "detail").mkdir(parents=True)
+    (view_root / "app" / "layout.tsx").write_text("export default () => null;")
+    (view_root / "app" / "detail" / "page.tsx").write_text("export default () => null;")
+
+    class ShellRender(RenderBase):
+        section: str
+
+    class DetailRender(RenderBase):
+        item_id: str
+
+    class ShellLayout(LayoutControllerBase):
+        view_path = "/app/layout.tsx"
+
+        def render(self) -> ShellRender:
+            return ShellRender(section="items")
+
+    class DetailPage(ControllerBase):
+        url = "/detail/{item_id}"
+        view_path = "/app/detail/page.tsx"
+
+        # render() may take the request itself; the navigation check must not
+        # compete with it for FastAPI's single Request parameter.
+        def render(self, item_id: str, request: Request) -> DetailRender:
+            assert request.url.path == f"/detail/{item_id}"
+            return DetailRender(
+                item_id=item_id,
+                metadata=Metadata(title=f"Item {item_id}"),
+            )
+
+    app = AppController(view_root=view_root)
+    app.register(ShellLayout())
+    app.register(DetailPage())
+    for definition in app.graph.controllers:
+        definition.frontend = FrontendEntry(
+            # Server rendering sees the same location the client hooks read.
+            server_script=(
+                "var SSR = {x: () => '<main>' + "
+                "SERVER_DATA['$location'].params.item_id + "
+                "SERVER_DATA['$location'].search + '</main>'};"
+            ),
+            client_imports=("/static/detail_page.js?v=1",),
+            # CSS that the page's components import.
+            stylesheets=("/static/detail_page-abc.css?v=1",),
+        )
+
+    with TestClient(app.app) as client:
+        navigation = client.get(
+            "/detail/42?tab=notes", headers={"X-Mountaineer-Navigate": "1"}
+        )
+        document = client.get("/detail/42?tab=notes")
+
+    assert navigation.status_code == 200
+    assert navigation.headers["X-Mountaineer-Navigate"] == "1"
+    assert navigation.headers["Vary"] == "X-Mountaineer-Navigate"
+    payload = navigation.json()
+    # Render data for the whole hierarchy, outermost layout first, so layouts
+    # that stay mounted can pick up their new values, then the page location.
+    assert list(payload["server_data"]) == ["ShellLayout", "DetailPage", "$location"]
+    assert payload["server_data"]["ShellLayout"]["section"] == "items"
+    assert payload["server_data"]["DetailPage"]["item_id"] == "42"
+    assert payload["server_data"]["$location"] == {
+        "pathname": "/detail/42",
+        "search": "?tab=notes",
+        "route": "/detail/{item_id}",
+        "params": {"item_id": "42"},
+    }
+    assert payload["client_imports"] == ["/static/detail_page.js?v=1"]
+    assert "<title>Item 42</title>" in payload["head"]
+    stylesheet = '<link rel="stylesheet" href="/static/detail_page-abc.css?v=1" />'
+    assert stylesheet in payload["head"]
+
+    # A plain request still gets the full document, and declares that the same
+    # URL varies on the navigation header.
+    assert document.headers["content-type"].startswith("text/html")
+    assert document.headers["Vary"] == "X-Mountaineer-Navigate"
+    assert document.headers.get("X-Mountaineer-Navigate") is None
+    assert "<main>42?tab=notes</main>" in document.text
+    # Between the head markers, so the router swaps it along with the page.
+    head = document.text.split('content="start" />')[1].split(
+        '<meta name="mountaineer-head" content="end"'
+    )[0]
+    assert stylesheet in head
+
+    # The document tells the router which URLs are pages it can open in place;
+    # layouts have no URL of their own.
+    routes = re_search(r"var MOUNTAINEER_ROUTES = (.*?);", document.text)
+    assert routes is not None
+    assert json_loads(routes.group(1)) == ["/detail/{item_id}"]
+
+
+def test_client_navigation_passes_explicit_responses_through():
+    app = AppController(view_root=Path(""))
+    app.register(RedirectController())
+
+    with TestClient(app.app) as client:
+        response = client.get(
+            "/redirect",
+            headers={"X-Mountaineer-Navigate": "1"},
+            follow_redirects=False,
+        )
+
+    assert response.status_code == status.HTTP_307_TEMPORARY_REDIRECT
+    assert response.headers["location"] == "/"
