@@ -424,7 +424,7 @@ def resolve_package_path(package_name: str):
     elif dist_links:
         dist_link = dist_links[0]
         direct_metadata = json_loads(dist_link.read_text())
-        package_path = "/" + direct_metadata["url"].lstrip("file://").lstrip("/")
+        package_path = "/" + direct_metadata["url"].removeprefix("file://").lstrip("/")
         raw_path = Path(str(dist.locate_file(package_path)))
 
     LOGGER.debug(f"Resolved raw path: {raw_path}")
