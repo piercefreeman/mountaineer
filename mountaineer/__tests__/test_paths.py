@@ -287,3 +287,52 @@ def test_resolve_dist_links(package_name: str, egg_info_name: str):
             mock_distribution.return_value.locate_file.side_effect = lambda x: x
 
             assert resolve_package_path(package_name) == package_dir_path / package_name
+
+
+@pytest.mark.parametrize(
+    "url,expected_located_path",
+    [
+        ("file:///home/u/app", "/home/u/app"),
+        # Leading characters of the path that also appear in "file://" must be kept
+        ("file:///etc/app", "/etc/app"),
+        ("file:///fast/x", "/fast/x"),
+        ("file:///lib/pkg", "/lib/pkg"),
+    ],
+)
+def test_resolve_dist_links_preserves_path_characters(
+    url: str, expected_located_path: str
+):
+    package_name = "myproject"
+
+    with (
+        TemporaryDirectory() as site_packages_raw,
+        TemporaryDirectory() as package_dir_raw,
+    ):
+        site_packages_path = Path(site_packages_raw)
+        package_dir_path = Path(package_dir_raw)
+        (package_dir_path / package_name).mkdir()
+
+        egg_info_path = site_packages_path / "myproject-0.1.0.dist-info"
+        egg_info_path.mkdir()
+        (egg_info_path / "direct_url.json").write_text(
+            json_dumps({"dir_info": {"editable": True}, "url": url})
+        )
+
+        located: list[str] = []
+
+        def locate_file(path):
+            # The real location doesn't exist on this machine, so record what was
+            # requested and point at a directory that holds the package
+            located.append(str(path))
+            return package_dir_path
+
+        with patch("importlib.metadata.distribution") as mock_distribution:
+            mock_distribution.return_value.name = package_name
+            mock_distribution.return_value.files = [
+                egg_info_path / "direct_url.json",
+            ]
+            mock_distribution.return_value.locate_file.side_effect = locate_file
+
+            assert resolve_package_path(package_name) == package_dir_path / package_name
+
+        assert located == [expected_located_path]
