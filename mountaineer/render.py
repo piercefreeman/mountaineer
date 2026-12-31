@@ -1,5 +1,7 @@
 from hashlib import sha256
+from html import escape
 from json import dumps as json_dumps
+from re import IGNORECASE, compile as re_compile
 from typing import TYPE_CHECKING, Any, Mapping, Type, TypeVar
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
@@ -238,6 +240,24 @@ class ScriptAttribute(HashableAttribute, BaseModel):
         return self
 
 
+# Attribute names can't contain whitespace, quotes, or the characters that delimit tags
+# and attributes: https://html.spec.whatwg.org/multipage/syntax.html#attributes-2
+VALID_ATTRIBUTE_NAME = re_compile(r"[^\s\"'<>/=\x00-\x1f\x7f]+")
+
+# The sequences that change how the HTML parser reads the content of a <script>
+SCRIPT_BOUNDARY = re_compile(r"<(?=!--|/?script)", IGNORECASE)
+
+
+def escape_inline_script(script: str) -> str:
+    """
+    Keep the content of an inline script from ending its own <script> element. The HTML
+    parser looks for these sequences even inside of JavaScript strings, where the added
+    backslash doesn't change the value of the string.
+
+    """
+    return SCRIPT_BOUNDARY.sub(r"<\\", script)
+
+
 class Metadata(BaseModel):
     """
     Metadata lets the client specify the different metadata definitions that should
@@ -259,6 +279,10 @@ class Metadata(BaseModel):
                 )
             )
     ```
+
+    The title and the attribute values of metas, links and scripts are HTML-escaped when the
+    page is built, so pass them as plain text. The content of an inline script is written
+    as-is since it's code. Don't build it out of values that you don't control.
 
     ```python {{ sticky: True }}
     Metadata(
@@ -325,6 +349,12 @@ class Metadata(BaseModel):
         def format_optional_keys(payload: Mapping[str, str | bool | None]) -> str:
             attributes: list[str] = []
             for key, value in payload.items():
+                # Names can't be escaped like values can, so only accept valid ones
+                if not VALID_ATTRIBUTE_NAME.fullmatch(key):
+                    raise ValueError(
+                        f"Invalid HTML attribute name in page metadata: {key!r}"
+                    )
+
                 if value is None:
                     continue
                 elif isinstance(value, bool):
@@ -334,11 +364,11 @@ class Metadata(BaseModel):
                     else:
                         continue
                 else:
-                    attributes.append(f'{key}="{value}"')
+                    attributes.append(f'{key}="{escape(str(value), quote=True)}"')
             return " ".join(attributes)
 
         if self.title:
-            tags.append(f"<title>{self.title}</title>")
+            tags.append(f"<title>{escape(self.title, quote=False)}</title>")
 
         for meta_definition in self.metas:
             meta_attributes = {
@@ -357,12 +387,11 @@ class Metadata(BaseModel):
                     **script_definition.optional_attributes,
                 }
                 formatted_attrs = format_optional_keys(script_attributes)
+                inline_script = escape_inline_script(script_definition.inline)
                 if formatted_attrs:
-                    tags.append(
-                        f"<script {formatted_attrs}>{script_definition.inline}</script>"
-                    )
+                    tags.append(f"<script {formatted_attrs}>{inline_script}</script>")
                 else:
-                    tags.append(f"<script>{script_definition.inline}</script>")
+                    tags.append(f"<script>{inline_script}</script>")
             else:
                 # External scripts use the src attribute
                 # src is guaranteed to be non-None here due to the model validator
