@@ -8,6 +8,11 @@ CLI to setup a basic scaffolding for mountaineer. This provides a simple base pr
 uv run create-mountaineer-app
 ```
 
+The generator asks independently whether to set up Kamal deployment and GitHub Actions CI.
+Both default to yes. Kamal adds a local `kamal-py` deployment script, server configuration,
+and a secrets example. GitHub Actions runs Ruff, ty, the frontend build, database setup,
+and pytest. The generated README covers the options you selected.
+
 ## Installing UV
 
 UV is a fast Python package installer and resolver, written in Rust. Follow their [install guide](https://github.com/astral-sh/uv#installation) to get started.

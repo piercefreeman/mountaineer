@@ -37,10 +37,22 @@ dev = [
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
+{% if use_kamal %}
+# Keep the deployment directory out of package discovery.
+[tool.setuptools.packages.find]
+include = ["{{ project_name }}", "{{ project_name }}.*"]
+{% endif %}
+
 [tool.setuptools.package-data]
 {{ project_name }} = [
     "views/**/*"
 ]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I001"]
 
 [tool.ty.src]
 include = ["{{ project_name }}"]

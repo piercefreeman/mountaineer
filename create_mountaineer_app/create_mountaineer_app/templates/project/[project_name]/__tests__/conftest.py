@@ -1,12 +1,11 @@
 from os import environ
 
+import asyncpg
 import pytest
 import pytest_asyncio
-import asyncpg
-
-from mountaineer.config import unregister_config
 from iceaxe import DBConnection
 from iceaxe.mountaineer import DatabaseConfig
+from mountaineer.config import unregister_config
 
 from {{project_name}}.config import AppConfig
 
@@ -29,7 +28,7 @@ def config():
     return AppConfig(
         **common_db.model_dump(),
         # Ignore the actual defaults
-        _env_file=".env.test",  # type: ignore
+        _env_file=".env.test",
     )
 
 

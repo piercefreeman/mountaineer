@@ -1,21 +1,21 @@
-from click import command, option, group
-from mountaineer.cli import handle_runserver, handle_build
-from mountaineer.io import async_to_sync
-from mountaineer.dependencies import get_function_dependencies
-from mountaineer import Depends, CoreDependencies
-
-from iceaxe import DBConnection
+from click import command, group, option
 {% if create_stub_files %}
-from iceaxe import select
+from iceaxe import DBConnection, select
+{% else %}
+from iceaxe import DBConnection
 {% endif %}
 from iceaxe.migrations.cli import handle_apply, handle_generate, handle_rollback
 from iceaxe.mountaineer import DatabaseDependencies
 from iceaxe.schemas.cli import create_all
+from mountaineer import CoreDependencies, Depends
+from mountaineer.cli import handle_build, handle_runserver
+from mountaineer.dependencies import get_function_dependencies
+from mountaineer.io import async_to_sync
 
 from {{project_name}} import models as models  # noqa: F401
 from {{project_name}}.config import AppConfig
-
 {% if create_stub_files %}
+
 
 async def seed_starter_data(db_connection: DBConnection):
     existing_items = await db_connection.exec(select(models.DetailItem).limit(1))
@@ -55,7 +55,7 @@ def build():
 @command()
 @async_to_sync
 async def createdb():
-    _ = AppConfig()  # type: ignore
+    _ = AppConfig()
 
     async def run_bootstrap(
         db_connection: DBConnection = Depends(DatabaseDependencies.get_db_connection),
@@ -91,7 +91,7 @@ async def generate(message: str | None, ignore_tables: tuple[str, ...]):
             ignore_tables=list(ignore_tables),
         )
 
-    _ = AppConfig()  # type: ignore
+    _ = AppConfig()
     async with get_function_dependencies(callable=_inner) as deps:
         await _inner(**deps)
 
@@ -106,7 +106,7 @@ async def apply():
         assert config.PACKAGE
         await handle_apply(config.PACKAGE, db_connection)
 
-    _ = AppConfig()  # type: ignore
+    _ = AppConfig()
     async with get_function_dependencies(callable=_inner) as deps:
         await _inner(**deps)
 
@@ -121,6 +121,6 @@ async def rollback():
         assert config.PACKAGE
         await handle_rollback(config.PACKAGE, db_connection)
 
-    _ = AppConfig()  # type: ignore
+    _ = AppConfig()
     async with get_function_dependencies(callable=_inner) as deps:
         await _inner(**deps)

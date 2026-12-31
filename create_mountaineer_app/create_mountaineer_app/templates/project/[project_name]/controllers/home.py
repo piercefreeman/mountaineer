@@ -1,9 +1,8 @@
 {% if create_stub_files %}
-from mountaineer import sideeffect, ControllerBase, Metadata, RenderBase
-from iceaxe.mountaineer import DatabaseDependencies
-from iceaxe import DBConnection, select
-
 from fastapi import Depends
+from iceaxe import DBConnection, select
+from iceaxe.mountaineer import DatabaseDependencies
+from mountaineer import ControllerBase, Metadata, RenderBase, sideeffect
 from pydantic import Field
 
 from {{project_name}} import models
@@ -25,8 +24,9 @@ class HomeController(ControllerBase):
     async def render(
         self,
         session: DBConnection = Depends(DatabaseDependencies.get_db_connection),
-        database_setup_required: DatabaseSetupRequired
-        | None = Depends(get_database_setup_required),
+        database_setup_required: DatabaseSetupRequired | None = Depends(
+            get_database_setup_required
+        ),
     ) -> HomeRender:
         if database_setup_required:
             return HomeRender(
@@ -43,7 +43,7 @@ class HomeController(ControllerBase):
     @sideeffect
     async def new_detail(
         self,
-        session: DBConnection = Depends(DatabaseDependencies.get_db_connection)
+        session: DBConnection = Depends(DatabaseDependencies.get_db_connection),
     ) -> None:
         obj = models.DetailItem(description="Untitled Item")
         await session.insert([obj])

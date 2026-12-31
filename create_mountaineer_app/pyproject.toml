@@ -34,11 +34,13 @@ dev = [
     "pytest>=9.0.3",
     "pytest-asyncio>=0.25.3",
     "pytest-xdist>=3.6.1",
+    "pyyaml>=6.0.5",
     "requests>=2.32.3",
     "ruff>=0.10.0",
     "toml>=0.10.2",
     "ty>=0.0.26",
     "types-psycopg2>=2.9.21.20250121",
+    "types-pyyaml>=6.0.12.20261230",
     "types-requests>=2.32.0.20250306",
     "types-toml>=0.10.8.20240310",
 ]

@@ -3,20 +3,20 @@
 # We copy the Node 20 runtime into Python stages so Tailwind/PostCSS can load
 # the correct native bindings when builds run inside Debian-based images.
 #
-FROM node:20-bookworm-slim as node-runtime
+FROM node:20-bookworm-slim AS node-runtime
 
 #
 # Node dependencies stage
 # This stage is only used to install the dependencies that will be used
 # by our frontend bundler in later stages.
 #
-FROM node-runtime as node-dependencies
+FROM node-runtime AS node-dependencies
 
 WORKDIR /usr/src/app
 
 # We only require the dependency definitions
 COPY {{project_name}}/views/package.json {{project_name}}/views/package-lock.json ./
-RUN npm install
+RUN npm ci
 
 #
 # Python builder stage
@@ -43,10 +43,10 @@ ENV PATH="/app/.venv/bin:$PATH"
 ENV UV_LINK_MODE=copy
 
 # Download and install dependencies first (without project) for better caching
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml {% if package_manager == "uv" %}uv.lock {% endif %}README.md ./
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-install-project
+    uv sync {% if package_manager == "uv" %}--frozen {% endif %}--no-dev --no-install-project
 
 # Copy application code and install project
 COPY {{project_name}} ./{{project_name}}
@@ -54,12 +54,13 @@ COPY --from=node-dependencies /usr/src/app/node_modules ./{{project_name}}/views
 
 # Build the frontend/script files
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv run build
+    POSTGRES_HOST=localhost POSTGRES_USER=build POSTGRES_PASSWORD=build POSTGRES_DB=build \
+    uv run --frozen --no-dev build
 
 #
 # Final stage
 #
-FROM python:3.14-slim-bookworm as final
+FROM python:3.14-slim-bookworm AS final
 
 ARG ENVIRONMENT=development
 ENV ENVIRONMENT=${ENVIRONMENT}

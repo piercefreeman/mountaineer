@@ -18,6 +18,7 @@ ALLOW_HIDDEN_FILES = {
     ".env",
     ".dockerignore",
     ".gitignore",
+    ".github",
     ".vimrc",
     ".vscode",
 }
@@ -89,6 +90,8 @@ def copy_source_to_project(
             full_output = metadata.project_path / output_bundle.path
             full_output.parent.mkdir(parents=True, exist_ok=True)
             full_output.write_text(output_bundle.content)
+            if full_output.suffix == ".sh":
+                full_output.chmod(0o755)
             created_files += 1
 
     ui.success(f"Wrote {created_files} files")

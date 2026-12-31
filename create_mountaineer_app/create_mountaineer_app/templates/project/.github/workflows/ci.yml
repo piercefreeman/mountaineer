@@ -1,0 +1,76 @@
+{% if use_github_actions -%}
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: {% raw %}ci-${{ github.ref }}{% endraw %}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+{%- if package_manager == "uv" %}
+      - uses: astral-sh/setup-uv@v7
+{%- endif %}
+      - name: Install Python dependencies
+        run: |
+{%- if package_manager == "uv" %}
+          uv sync --locked
+{%- else %}
+          python -m venv .venv
+          .venv/bin/python -m pip install -e ".[dev]"
+{%- endif %}
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Ruff
+        run: |
+          ruff check .
+          ruff format --check .
+      - run: ty check
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: {{ project_name }}/views/package-lock.json
+      - run: npm ci
+        working-directory: {{ project_name }}/views
+      - name: Build Mountaineer assets
+        run: build
+      - name: Bootstrap the test database
+        run: createdb
+      - name: Run tests
+        run: pytest
+        env:
+          TEST_POSTGRES_USER: postgres
+          TEST_POSTGRES_PASSWORD: postgres
+          TEST_POSTGRES_DB: postgres
+{%- endif %}

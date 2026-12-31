@@ -1,0 +1,54 @@
+{% if use_kamal -%}
+{% set service = project_name | lower | replace('_', '-') -%}
+service: "{{ service }}"
+image: your-org/{{ service }}
+secrets_path: .env.production
+
+servers:
+  web:
+    - app.example.com
+
+ssh:
+  user: root
+
+registry:
+  server: ghcr.io
+  username: your-username
+  password:
+    - DOCKER_REGISTRY_TOKEN
+
+builder:
+  arch: amd64
+  remote: ssh://root@app.example.com
+  context: .
+
+proxy:
+  ssl: true
+  host: app.example.com
+  app_port: 80
+  healthcheck:
+    path: /up
+
+env:
+  clear:
+    ENVIRONMENT: production
+    POSTGRES_HOST: {{ service }}-db
+    POSTGRES_PORT: 5432
+    POSTGRES_DB: {{ project_name }}_db
+    POSTGRES_USER: "{{ project_name }}"
+  secret:
+    - POSTGRES_PASSWORD
+
+accessories:
+  db:
+    host: app.example.com
+    image: postgres:18
+    env:
+      clear:
+        POSTGRES_DB: {{ project_name }}_db
+        POSTGRES_USER: "{{ project_name }}"
+      secret:
+        - POSTGRES_PASSWORD
+    directories:
+      - postgres_data:/var/lib/postgresql
+{% endif %}

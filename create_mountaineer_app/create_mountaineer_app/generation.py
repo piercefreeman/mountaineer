@@ -19,6 +19,8 @@ class ProjectMetadata(BaseModel):
     postgres_port: int = 5432
 
     create_stub_files: bool
+    use_kamal: bool = True
+    use_github_actions: bool = True
 
     # Current version of mountaineer tied to CMA version
     mountaineer_min_version: str
@@ -55,7 +57,14 @@ def format_template(
 
     metadata_variables = project_metadata.model_dump()
 
-    template = Template(path.read_text())
+    # Keep conditional blocks from introducing blank lines in generated Python.
+    python_source = path.suffix == ".py"
+    template = Template(
+        path.read_text(),
+        trim_blocks=python_source,
+        lstrip_blocks=python_source,
+        keep_trailing_newline=python_source,
+    )
     content = template.render(metadata_variables)
 
     output_name = str(path.relative_to(base_path)).removesuffix(".jinja")
