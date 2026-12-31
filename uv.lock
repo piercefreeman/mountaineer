@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.10, <3.15"
 
 [[package]]
@@ -389,7 +389,7 @@ requires-dist = [
     { name = "click", specifier = ">=8.1.7,<9.0.0" },
     { name = "fastapi", specifier = ">=0.114.1,<1.0.0" },
     { name = "inflection", specifier = ">=0.5.1,<1.0.0" },
-    { name = "mountaineer-di", specifier = ">=0.3.0,<1.0.0" },
+    { name = "mountaineer-di", specifier = ">=0.3.1,<1.0.0" },
     { name = "mountaineer-exceptions", specifier = ">=0.1.1" },
     { name = "packaging", specifier = ">=23.2" },
     { name = "pydantic", specifier = ">=2.5.3,<3.0.0" },
@@ -420,14 +420,14 @@ dev = [
 
 [[package]]
 name = "mountaineer-di"
-version = "0.3.0"
+version = "0.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5a/9f/4220d35915f063ff284243cf33406a4f6b1f7f1c2e9edb8158edb890e113/mountaineer_di-0.3.0.tar.gz", hash = "sha256:b0e95cff4b9e3d0afd9063c7508b9a13aad447b6d158a740fc85afd99d159147", size = 46421, upload-time = "2026-08-31T22:35:40.831Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b2/01/3d41b61f62aaf30c4e51c82524aad0d98269af4ab0beddbecceb615275db/mountaineer_di-0.3.1.tar.gz", hash = "sha256:775dfc4e52f5d038435f0da9fda9e4342066dc40115c0c9ec8db12095268a112", size = 48565, upload-time = "2026-12-31T20:23:24.94Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f0/56/7ced07ef849899bd1c89e8bf2ed9cc269e04e877a988a934d0d73ec9fdf6/mountaineer_di-0.3.0-py3-none-any.whl", hash = "sha256:42481ab3a62dcd6082a983214b7ed7d957a17914ed2297d519a3369fa32ef2a4", size = 12624, upload-time = "2026-08-31T22:35:39.527Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/71/84ff15137d4ffe3e78cd3324c519cb70d4fddb2f81337f843ac5db5a7b97/mountaineer_di-0.3.1-py3-none-any.whl", hash = "sha256:ed7dbe384605fb1f8db3c460340215279be780d2fc974bdefac2ecb418a62ee0", size = 14283, upload-time = "2026-12-31T20:23:23.971Z" },
 ]
 
 [[package]]
