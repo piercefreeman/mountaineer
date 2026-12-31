@@ -559,6 +559,13 @@ class AppController:
             render_values = self._get_value_mask_for_signature(
                 signature(node.controller.render), kwargs
             )
+            # Layout parameters that clash with one of the page's are resolved
+            # under their own name, so the page's value can't stand in for them
+            aliases = controller_definition.render_aliases.get(
+                node.controller.__class__.__name__, {}
+            )
+            for name, alias in aliases.items():
+                render_values[name] = kwargs[alias]
             server_data = node.controller.render(**render_values)
             if isawaitable(server_data):
                 server_data = await server_data
