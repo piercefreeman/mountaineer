@@ -5,7 +5,7 @@ from textwrap import dedent
 from typing import Any, AsyncIterator, Iterator, cast
 
 import pytest
-from fastapi import Depends
+from fastapi import Depends, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
@@ -268,6 +268,61 @@ def test_streaming_with_depends_keeps_dependency_alive():
     ]
     # Cleanup should have happened after streaming completed
     assert cleanup_called
+
+
+def test_streaming_validates_dependency_parameters():
+    """
+    Request parameters declared by the dependencies of a streaming action should be
+    parsed before the stream starts, so a value that doesn't match the declared type
+    or constraints is a regular 422 and the action doesn't run.
+
+    """
+    seen_limits: list[int] = []
+    cleanup_count = 0
+
+    async def get_limit(limit: int = Query(10, le=100)):
+        try:
+            yield limit
+        finally:
+            nonlocal cleanup_count
+            cleanup_count += 1
+
+    class StreamingLimitController(ControllerBase):
+        url = "/example_limit"
+        view_path = "/test.tsx"
+
+        async def render(self) -> None:
+            pass
+
+        @passthrough
+        async def stream_with_limit(
+            self,
+            limit: int = Depends(get_limit),
+        ) -> AsyncIterator[ExampleModel]:
+            seen_limits.append(limit)
+            yield ExampleModel(value=str(limit))
+
+    app = AppController(view_root=Path())
+    controller = StreamingLimitController()
+    app.register(controller)
+
+    controller_definition = app.graph.get_definitions_for_cls(controller.__class__)[0]
+    passthrough_url = controller_definition.get_url_for_metadata(
+        get_function_metadata(controller.stream_with_limit)
+    )
+
+    client = TestClient(app.app)
+
+    for invalid_query in ["limit=999999", "limit=abc"]:
+        response = client.post(f"{passthrough_url}?{invalid_query}", json={})
+        assert response.status_code == 422, response.text
+    assert seen_limits == []
+
+    response = client.post(f"{passthrough_url}?limit=5", json={})
+    assert response.status_code == 200, response.text
+    assert response.text.splitlines() == ['data: {"passthrough": {"value": "5"}}']
+    assert seen_limits == [5]
+    assert cleanup_count == 1
 
 
 @pytest.mark.asyncio

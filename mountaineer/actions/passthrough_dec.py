@@ -1,3 +1,4 @@
+from contextlib import AsyncExitStack
 from functools import wraps
 from inspect import (
     Parameter,
@@ -24,6 +25,7 @@ from typing import (
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
+from starlette.types import Receive, Scope, Send
 
 from mountaineer.actions.fields import (
     FunctionActionType,
@@ -190,6 +192,33 @@ def passthrough(*args, **kwargs):  # type: ignore
         )
 
 
+class _DependencyStreamingResponse(StreamingResponse):
+    """
+    Streaming response that owns dependencies which were resolved before it started.
+
+    The body generator releases them when it finishes. This covers the case where
+    the generator never gets to run, like a client that disconnects before the
+    first chunk is sent.
+
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        dependency_stack: AsyncExitStack,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self.dependency_stack = dependency_stack
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # No-op if the generator already closed the stack
+            await self.dependency_stack.aclose()
+
+
 def _build_streaming_inner(func: Callable) -> Callable:
     """
     Build the inner wrapper for async generator passthrough endpoints.
@@ -206,18 +235,30 @@ def _build_streaming_inner(func: Callable) -> Callable:
     async def inner(self: "ControllerBase", *func_args: Any, **func_kwargs: Any):
         request = func_kwargs.pop("__mountaineer_request__", None)
 
-        async def generate():
-            async with get_function_dependencies(
+        # Resolve the dependencies before the response starts. A failure here (like a
+        # request parameter that doesn't validate) can then still become a regular error
+        # response, which is no longer possible once the stream has been opened.
+        dependency_stack = AsyncExitStack()
+        dep_values = await dependency_stack.enter_async_context(
+            get_function_dependencies(
                 callable=dep_fn,
                 request=request,
-            ) as dep_values:
+            )
+        )
+
+        async def generate():
+            async with dependency_stack:
                 merged_kwargs = {**func_kwargs, **dep_values}
                 async for value in func(self, *func_args, **merged_kwargs):
                     json_payload = value.model_dump(mode="json")
                     data = json_dumps(dict(passthrough=json_payload))
                     yield f"data: {data}\n"
 
-        return StreamingResponse(generate(), media_type=STREAM_EVENT_TYPE)
+        return _DependencyStreamingResponse(
+            generate(),
+            media_type=STREAM_EVENT_TYPE,
+            dependency_stack=dependency_stack,
+        )
 
     # Rewrite the signature FastAPI sees: strip Depends() params,
     # add a Request param so we can forward it for manual DI resolution
