@@ -32,9 +32,10 @@ from mountaineer.actions.fields import (
     init_function_metadata,
 )
 from mountaineer.controller_layout import LayoutControllerBase
-from mountaineer.cropper import crop_function_for_return_keys
+from mountaineer.cropper import FunctionCropException, crop_function_for_return_keys
 from mountaineer.dependencies import get_function_dependencies
 from mountaineer.exceptions import APIException
+from mountaineer.logging import LOGGER
 from mountaineer.render import FieldClassDefinition
 
 if TYPE_CHECKING:
@@ -130,6 +131,8 @@ def sideeffect(*args, **kwargs):  # type: ignore
         If True, will attempt to only execute the logic in render() that is required to calculate your
         `reload` parameters. Other logic will be short-circuited. If your render function has significant computation for other
         properties this can be a significant performance improvement. However, it is experimental and may not work in all cases.
+        Logic that can stop render() early (raise, assert, try, with, loops, plain function calls) is always kept. If render()
+        can't be cropped safely we log a warning and run the full render() instead.
 
     :type experimental_render_reload: bool
 
@@ -171,15 +174,23 @@ def sideeffect(*args, **kwargs):  # type: ignore
                 nonlocal render_fns
                 render_fn = render_fns.get(self)
                 if not render_fn:
+                    render_fn = self.render
                     if experimental_render_reload and reload:
-                        render_fn = partial(
-                            crop_function_for_return_keys(
-                                self.render, keys=[field.key for field in reload]
-                            ),
-                            self,
-                        )
-                    else:
-                        render_fn = self.render
+                        try:
+                            render_fn = partial(
+                                crop_function_for_return_keys(
+                                    self.render, keys=[field.key for field in reload]
+                                ),
+                                self,
+                            )
+                        except FunctionCropException as e:
+                            # Logged once per controller, since we cache the render function
+                            LOGGER.warning(
+                                f"experimental_render_reload can't safely crop {self.__class__.__name__}.render()"
+                                f" for the sideeffect {metadata.function_name}(): {e}."
+                                " Falling back to the full render() for this sideeffect, which runs"
+                                " all of its logic."
+                            )
                     render_fns[self] = render_fn
 
                 # This shouldn't occur - but is necessary for typehinting
