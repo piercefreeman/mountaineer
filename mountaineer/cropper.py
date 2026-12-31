@@ -6,244 +6,28 @@ of logic that's required to produce the output value.
 
 import ast
 import inspect
-from copy import copy
 from textwrap import dedent
 from types import FunctionType, MethodType
-from typing import Any, cast
+from typing import Any, Iterator, cast
 
 from pydantic import BaseModel
 
 from mountaineer.logging import LOGGER
 
-DependencyGraphType = dict[str, set[str]]
+# Builtins that read or write local variables by name. We can't follow which
+# variables these touch, so their presence rules out cropping.
+DYNAMIC_SCOPE_BUILTINS = {"locals", "vars", "eval", "exec"}
 
 
 class FunctionCropException(Exception):
+    """
+    Raised when a function can't be cropped while being sure that the result still
+    behaves like the original for the requested keys. Callers should run the original
+    function instead.
+
+    """
+
     pass
-
-
-def var_to_synthetic_var(var: str):
-    return f"return_synthetic_{var}"
-
-
-class SyntheticVarInserter(ast.NodeTransformer):
-    """
-    Extract any expressions in our return statement:
-
-    return {
-        "key1": value1 + value2,
-    }
-
-    And turn into synthetic variables that we can then easily traverse via a dependency graph:
-
-    synthetic_key1 = value1 + value2
-    return {
-        "key1": synthetic_key1,
-    }
-
-    """
-
-    def __init__(self, known_pydantic_models: list[str]):
-        self.known_pydantic_models = known_pydantic_models
-
-    def visit_Return(self, node):
-        new_stmts = []
-
-        if isinstance(node.value, ast.Dict):  # Direct dictionary returns
-            for i, (key, value) in enumerate(zip(node.value.keys, node.value.values)):
-                key_str = (
-                    key.value
-                    if isinstance(key, ast.Constant) and isinstance(key.value, str)
-                    else None
-                )
-                if key_str:
-                    assign, synthetic_var_name = self.create_synthetic_assign(
-                        key_str, value
-                    )
-                    new_stmts.append(assign)
-                    node.value.values[i] = ast.Name(
-                        id=synthetic_var_name, ctx=ast.Load()
-                    )
-
-        elif (
-            isinstance(node.value, ast.Call)
-            and isinstance(node.value.func, ast.Name)
-            and (
-                node.value.func.id == "dict"
-                or node.value.func.id in self.known_pydantic_models
-            )
-        ):
-            # Handle Pydantic model returns
-            # Handle dict() function returns
-            for i, keyword in enumerate(node.value.keywords):
-                key_str = keyword.arg
-                if key_str:
-                    assign, synthetic_var_name = self.create_synthetic_assign(
-                        key_str, keyword.value
-                    )
-                    new_stmts.append(assign)
-                    node.value.keywords[i].value = ast.Name(
-                        id=synthetic_var_name, ctx=ast.Load()
-                    )
-
-        else:
-            raise FunctionCropException(
-                "Unknown return type, can't auto-crop function logic."
-            )
-
-        return new_stmts + [node] if new_stmts else node
-
-    def create_synthetic_assign(self, key: str, value: ast.expr):
-        """
-        Create a synthetic variable assignment statement.
-        """
-        synthetic_var_name = var_to_synthetic_var(key)
-        return ast.Assign(
-            targets=[ast.Name(id=synthetic_var_name, ctx=ast.Store())], value=value
-        ), synthetic_var_name
-
-
-class DependencyGraphCreator(ast.NodeVisitor):
-    """
-    Analyze a function's AST to determine which variables depend on which other variables
-
-    """
-
-    def __init__(self):
-        self.graph: DependencyGraphType = {}
-        self.current_deps: list[str] = []
-
-    def visit_Assign(self, node):
-        # Collect dependencies for the value being assigned
-        self.current_deps = []
-        self.visit(node.value)
-        for target in node.targets:
-            if isinstance(target, ast.Name):
-                # Update the graph with dependencies for this assignment
-                self.graph[target.id] = set(self.current_deps)
-
-    def visit_Name(self, node):
-        if isinstance(node.ctx, ast.Load):
-            # A variable is being used here, add it to the current dependencies
-            self.current_deps.append(node.id)
-
-    def visit_Call(self, node):
-        # For simplicity, assume function calls are side-effect free and only depend on
-        # their arguments
-        for arg in node.args:
-            self.visit(arg)
-
-
-class ASTReducer(ast.NodeTransformer):
-    """
-    Extract a sub-AST from a given AST, based on a list of needed variables. This will keep
-    all variables within `needed_vars` and all non-assigned expressions.
-
-    """
-
-    def __init__(self, needed_vars: set[str], known_pydantic_models: list[str]):
-        super().__init__()
-        self.needed_vars = needed_vars
-        self.known_pydantic_models = known_pydantic_models
-
-    def visit_FunctionDef(self, node: ast.FunctionDef):
-        return self.visit_function_common(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef):
-        return self.visit_function_common(node)
-
-    def visit_If(self, node):
-        # Process the body and orelse parts of the If statement
-        node.body = [stmt for stmt in node.body if self.is_needed(stmt)]
-        node.orelse = [stmt for stmt in node.orelse if self.is_needed(stmt)]
-
-        # If both body and orelse become empty, exclude the If statement
-        if not node.body and not node.orelse:
-            return None
-        return node
-
-    def visit_function_common(self, node: ast.AsyncFunctionDef | ast.FunctionDef):
-        new_body: list[ast.stmt] = []
-        for stmt in node.body:
-            if isinstance(stmt, ast.If):
-                if stmt := self.visit_If(stmt) and stmt:
-                    new_body.append(stmt)
-            elif self.is_needed(stmt):
-                new_body.append(stmt)
-            elif isinstance(stmt, ast.Return):
-                modified_return = self.modify_return_stmt(stmt)
-                if modified_return:
-                    new_body.append(modified_return)
-        node.body = new_body
-        return node
-
-    def is_needed(self, stmt: ast.stmt):
-        if isinstance(stmt, ast.Assign):
-            return any(
-                target.id in self.needed_vars
-                for target in stmt.targets
-                if isinstance(target, ast.Name)
-            )
-        elif isinstance(stmt, ast.Expr):
-            # For now assume that we need all expressions
-            return True
-        elif isinstance(stmt, ast.If):
-            # Check if the If statement contains needed variables in its body or orelse
-            return any(self.is_needed(sub_stmt) for sub_stmt in stmt.body + stmt.orelse)
-        return False
-
-    def modify_return_stmt(self, stmt: ast.Return):
-        # Prepare the dictionary keys and values based on the model's fields (arguments to the model)
-        new_keys: list[ast.Constant] = []
-        new_values: list[ast.expr] = []
-
-        if (
-            isinstance(stmt.value, ast.Call)
-            and hasattr(stmt.value.func, "id")
-            and (
-                stmt.value.func.id == "dict"  # type: ignore
-                or stmt.value.func.id in self.known_pydantic_models  # type: ignore
-            )
-        ):
-            for key, value in zip(
-                [ast.Constant(value=arg.arg) for arg in stmt.value.keywords],
-                [arg.value for arg in stmt.value.keywords],
-            ):
-                if isinstance(value, ast.Name) and value.id in self.needed_vars:
-                    new_keys.append(key)
-                    new_values.append(value)
-        elif isinstance(stmt.value, ast.Dict):
-            for dict_key, dict_value in zip(stmt.value.keys, stmt.value.values):
-                if (
-                    isinstance(dict_key, ast.Constant)
-                    and isinstance(dict_value, ast.Name)
-                    and dict_value.id in self.needed_vars
-                ):
-                    new_keys.append(dict_key)
-                    new_values.append(dict_value)
-        return ast.Return(value=ast.Dict(keys=new_keys, values=new_values))  # type: ignore
-
-
-def reduce_function_to_keys(
-    func_ast: ast.Module,
-    graph: DependencyGraphType,
-    target_keys: list[str],
-    known_pydantic_models: list[str],
-):
-    needed_vars = set(target_keys)
-    queue = copy(target_keys)
-
-    while queue:
-        current_var = queue.pop()
-        if current_var in graph:
-            dependencies = graph[current_var]
-            for dep in dependencies:
-                if dep not in needed_vars:
-                    needed_vars.add(dep)
-                    queue.append(dep)
-
-    reducer = ASTReducer(needed_vars, known_pydantic_models)
-    return reducer.visit(func_ast)
 
 
 def crop_function_for_return_keys(
@@ -259,51 +43,295 @@ def crop_function_for_return_keys(
     of keys that are specified. Will only perform the computation necessary to directly calculate
     these keys, which saves compute for other non-required functions.
 
-    Known limitations:
-        - Only one "return" statement is supported. If you have conditional logic that returns different
-            response payloads, this cropping will not work. Instead, have one return payload with multiple
+    The only statements that are removed are plain variable assignments (and `if` blocks
+    made up of them) whose values don't feed into the requested keys. We assume the
+    right-hand side of such an assignment has no side effects that the rest of the function
+    relies on. Everything else is kept as written, together with the variables that it reads:
+    raise, assert, try, with, loops, bare function calls, attribute and item assignments, etc.
+    This guarantees that logic which stops the function early (like permission checks) runs
+    the same as in the original.
+
+    Known limitations, which raise a FunctionCropException:
+        - Only one "return" statement is supported, as the last statement of the function.
+            If you have conditional logic that returns different response payloads, this
+            cropping will not work. Instead, have one return payload with multiple
             conditional input variables.
+        - The return has to spell out each requested key, as a dictionary literal, dict()
+            or a pydantic model constructed with keyword arguments.
+        - The function can't rely on variables from an enclosing function scope, which
+            includes the zero-argument form of super().
+
+    :raises FunctionCropException: If the function can't be cropped safely.
 
     """
     function = cast(
         FunctionType,
         func.__func__ if inspect.ismethod(func) else func,
     )
-    source = inspect.getsource(function)
-    dedented_source = dedent(source)
-    tree = ast.parse(dedented_source)
 
     isolated_namespace = function.__globals__.copy()
     if locals:
         isolated_namespace.update(locals)
 
+    # The cropped function is rebuilt at the module level, so it loses access to
+    # any enclosing function scopes of the original
+    unwrapped_function = inspect.unwrap(function)
+    missing_closure_vars = [
+        name
+        for name in getattr(unwrapped_function, "__code__").co_freevars
+        if name not in (locals or {})
+    ]
+    if missing_closure_vars:
+        raise FunctionCropException(
+            f"it relies on variables from an enclosing scope ({', '.join(missing_closure_vars)})"
+        )
+
+    try:
+        source = inspect.getsource(function)
+        tree = ast.parse(dedent(source))
+    except (OSError, TypeError, SyntaxError) as e:
+        raise FunctionCropException(f"its source code can't be parsed ({e})") from e
+
+    function_def = tree.body[0] if tree.body else None
+    if not isinstance(function_def, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        raise FunctionCropException("it isn't defined with a def statement")
+
     known_pydantic_models = [
-        model.__name__
-        for model in isolated_namespace.values()
+        model_name
+        for model_name, model in isolated_namespace.items()
         if inspect.isclass(model) and issubclass(model, BaseModel)
     ]
 
-    # The user is referencing object keys in the resulting payload, refactor these
-    # into actual variables
-    inserter = SyntheticVarInserter(known_pydantic_models)
-    tree = inserter.visit(tree)
-    keys = [var_to_synthetic_var(var) for var in keys]
+    validate_function_is_croppable(function_def)
+    return_values = parse_return_values(function_def, known_pydantic_models)
 
-    # Create a dependency graph
-    creator = DependencyGraphCreator()
-    creator.visit(tree)
+    missing_keys = [key for key in keys if key not in return_values]
+    if missing_keys:
+        raise FunctionCropException(
+            f"its return statement doesn't explicitly set {', '.join(missing_keys)}"
+        )
 
-    LOGGER.debug(f"Parsed function graph: {creator.graph}")
+    # Everything that the requested values read, directly or through the statements
+    # that we have to keep
+    body = function_def.body[:-1]
+    needed_vars: set[str] = set()
+    for key in keys:
+        needed_vars |= get_referenced_names(return_values[key])
+    needed_vars = resolve_needed_vars(body, needed_vars)
 
-    # Reduce the function based on the dependency graph
-    optimized_tree = reduce_function_to_keys(
-        tree, creator.graph, keys, known_pydantic_models
-    )
+    LOGGER.debug(f"Variables needed to crop {function.__name__}: {needed_vars}")
+
+    function_def.body = [
+        *reduce_statements(body, needed_vars),
+        ast.Return(
+            value=ast.Dict(
+                keys=[ast.Constant(value=key) for key in keys],
+                values=[return_values[key] for key in keys],
+            )
+        ),
+    ]
 
     # Fix line numbers and compile
-    optimized_tree = ast.fix_missing_locations(optimized_tree)
-    code = compile(optimized_tree, filename="<ast>", mode="exec")
-
-    exec(code, isolated_namespace)
+    try:
+        optimized_tree = ast.fix_missing_locations(tree)
+        code = compile(optimized_tree, filename="<ast>", mode="exec")
+        exec(code, isolated_namespace)
+    except Exception as e:
+        raise FunctionCropException(
+            f"the cropped function couldn't be rebuilt ({type(e).__name__}: {e})"
+        ) from e
 
     return isolated_namespace[function.__name__]
+
+
+def iter_function_scope(node: ast.AST) -> Iterator[ast.AST]:
+    """
+    Walk the nodes that execute as part of this function, without descending into
+    the bodies of nested functions, lambdas or classes.
+
+    """
+    for child in ast.iter_child_nodes(node):
+        yield child
+        if not isinstance(
+            child,
+            (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef),
+        ):
+            yield from iter_function_scope(child)
+
+
+def validate_function_is_croppable(
+    function_def: ast.FunctionDef | ast.AsyncFunctionDef,
+):
+    """
+    Refuse the functions whose control flow or variable access we can't follow with
+    a static read of their body.
+
+    """
+    scope_nodes = list(iter_function_scope(function_def))
+
+    returns = [node for node in scope_nodes if isinstance(node, ast.Return)]
+    if len(returns) != 1 or function_def.body[-1] is not returns[0]:
+        raise FunctionCropException(
+            "it needs exactly one return, as the last statement of the function"
+        )
+
+    for node in scope_nodes:
+        if isinstance(node, (ast.Yield, ast.YieldFrom)):
+            raise FunctionCropException("it is a generator")
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            raise FunctionCropException("it declares global or nonlocal variables")
+
+    # Unlike the checks above, also consider nested functions here since they can read
+    # the variables of our function
+    for node in ast.walk(function_def):
+        if isinstance(node, ast.Name) and node.id in DYNAMIC_SCOPE_BUILTINS:
+            raise FunctionCropException(f"it accesses variables through {node.id}()")
+
+
+def parse_return_values(
+    function_def: ast.FunctionDef | ast.AsyncFunctionDef,
+    known_pydantic_models: list[str],
+) -> dict[str, ast.expr]:
+    """
+    Map each key of the returned payload to the expression that calculates it. Supports
+    dictionary literals, dict() and pydantic models built with keyword arguments.
+
+    """
+    return_stmt = function_def.body[-1]
+    if not isinstance(return_stmt, ast.Return):
+        raise FunctionCropException("it doesn't end with a return statement")
+
+    value = return_stmt.value
+    return_values: dict[str, ast.expr] = {}
+
+    if isinstance(value, ast.Dict):
+        for key, key_value in zip(value.keys, value.values):
+            if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+                raise FunctionCropException(
+                    "its returned dictionary has keys that aren't string literals"
+                )
+            return_values[key.value] = key_value
+    elif (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and (value.func.id == "dict" or value.func.id in known_pydantic_models)
+    ):
+        if value.args or any(keyword.arg is None for keyword in value.keywords):
+            raise FunctionCropException(
+                "its return value isn't built from keyword arguments alone"
+            )
+        for keyword in value.keywords:
+            return_values[cast(str, keyword.arg)] = keyword.value
+    else:
+        raise FunctionCropException(
+            "it has an unknown return type, expected a dictionary or a pydantic model"
+        )
+
+    return return_values
+
+
+def get_referenced_names(node: ast.AST) -> set[str]:
+    """
+    All variable names that appear anywhere within this node, whether they're read,
+    assigned or deleted.
+
+    """
+    return {child.id for child in ast.walk(node) if isinstance(child, ast.Name)}
+
+
+def get_assigned_names(node: ast.AST) -> set[str]:
+    return {
+        child.id
+        for child in ast.walk(node)
+        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store)
+    }
+
+
+def is_variable_target(target: ast.expr) -> bool:
+    """
+    Whether an assignment target only binds local variables, like `a` or `a, *b`.
+    Targets that write into an existing object (`self.a`, `values["a"]`) don't count.
+
+    """
+    if isinstance(target, ast.Name):
+        return True
+    if isinstance(target, ast.Starred):
+        return is_variable_target(target.value)
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return all(is_variable_target(element) for element in target.elts)
+    return False
+
+
+def is_removable(stmt: ast.stmt, needed_vars: set[str]) -> bool:
+    """
+    Whether a statement can be dropped without changing the requested values. This is
+    intentionally an allowlist: statements that we don't explicitly know to be safe
+    are always kept.
+
+    """
+    if isinstance(stmt, ast.Pass):
+        return True
+
+    if isinstance(stmt, ast.Assign):
+        return all(
+            is_variable_target(target) for target in stmt.targets
+        ) and not get_assigned_names(stmt).intersection(needed_vars)
+
+    if isinstance(stmt, ast.AnnAssign):
+        return is_variable_target(stmt.target) and not get_assigned_names(
+            stmt
+        ).intersection(needed_vars)
+
+    if isinstance(stmt, ast.If):
+        # The condition itself can bind variables through the walrus operator
+        return not get_assigned_names(stmt.test).intersection(needed_vars) and all(
+            is_removable(child, needed_vars) for child in stmt.body + stmt.orelse
+        )
+
+    return False
+
+
+def resolve_needed_vars(body: list[ast.stmt], needed_vars: set[str]) -> set[str]:
+    """
+    Expand the needed variables with everything that is referenced by the statements
+    that we keep. Keeping more statements can in turn make more variables needed, so
+    this repeats until it settles.
+
+    """
+    needed_vars = set(needed_vars)
+
+    def collect(stmts: list[ast.stmt]):
+        for stmt in stmts:
+            if is_removable(stmt, needed_vars):
+                continue
+            if isinstance(stmt, ast.If):
+                needed_vars.update(get_referenced_names(stmt.test))
+                collect(stmt.body)
+                collect(stmt.orelse)
+            else:
+                needed_vars.update(get_referenced_names(stmt))
+
+    while True:
+        previous_count = len(needed_vars)
+        collect(body)
+        if len(needed_vars) == previous_count:
+            return needed_vars
+
+
+def reduce_statements(stmts: list[ast.stmt], needed_vars: set[str]) -> list[ast.stmt]:
+    """
+    Drop the removable statements. Only `if` blocks are reduced from the inside, every
+    other kept statement stays exactly as it was written.
+
+    """
+    reduced: list[ast.stmt] = []
+    for stmt in stmts:
+        if is_removable(stmt, needed_vars):
+            continue
+        if isinstance(stmt, ast.If):
+            # An if block needs a body, even when only its else branch is kept
+            reduced_body = reduce_statements(stmt.body, needed_vars)
+            stmt.body = reduced_body if reduced_body else [ast.Pass()]
+            stmt.orelse = reduce_statements(stmt.orelse, needed_vars)
+        reduced.append(stmt)
+    return reduced

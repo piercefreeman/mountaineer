@@ -117,3 +117,199 @@ def test_invalid_return_type():
 
     with pytest.raises(FunctionCropException):
         crop_function_for_return_keys(example_function, ["a"], locals())
+
+
+class _Viewer:
+    def __init__(self, is_admin: bool):
+        self.is_admin = is_admin
+
+
+def _load_viewer(is_admin: bool) -> _Viewer:
+    return _Viewer(is_admin)
+
+
+class _ViewerScope:
+    def __init__(self, is_admin: bool):
+        self.is_admin = is_admin
+
+    def __enter__(self):
+        if not self.is_admin:
+            raise PermissionError("Forbidden")
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def _guard_with_raise(is_admin: bool):
+    viewer = _load_viewer(is_admin)
+    if not viewer.is_admin:
+        raise PermissionError("Forbidden")
+    a = calculate_primes(10)
+    b = calculate_primes(1000000)
+    return {"a": a, "b": b}
+
+
+def _guard_with_nested_raise(is_admin: bool):
+    viewer = _load_viewer(is_admin)
+    if viewer:
+        if not viewer.is_admin:
+            raise PermissionError("Forbidden")
+    a = calculate_primes(10)
+    b = calculate_primes(1000000)
+    return {"a": a, "b": b}
+
+
+def _guard_with_assert(is_admin: bool):
+    viewer = _load_viewer(is_admin)
+    assert viewer.is_admin, "Forbidden"
+    a = calculate_primes(10)
+    b = calculate_primes(1000000)
+    return {"a": a, "b": b}
+
+
+def _guard_with_try(is_admin: bool):
+    viewer = _load_viewer(is_admin)
+    try:
+        assert viewer.is_admin
+    except AssertionError:
+        raise PermissionError("Forbidden")
+    a = calculate_primes(10)
+    b = calculate_primes(1000000)
+    return {"a": a, "b": b}
+
+
+def _guard_with_context_manager(is_admin: bool):
+    with _ViewerScope(is_admin):
+        a = calculate_primes(10)
+    b = calculate_primes(1000000)
+    return {"a": a, "b": b}
+
+
+def _guard_with_loop(is_admin: bool):
+    viewers = [_load_viewer(is_admin)]
+    for viewer in viewers:
+        if not viewer.is_admin:
+            raise PermissionError("Forbidden")
+    a = calculate_primes(10)
+    b = calculate_primes(1000000)
+    return {"a": a, "b": b}
+
+
+def _guard_with_call(is_admin: bool):
+    _ViewerScope(is_admin).__enter__()
+    a = calculate_primes(10)
+    b = calculate_primes(1000000)
+    return {"a": a, "b": b}
+
+
+@pytest.mark.parametrize(
+    "guarded_function",
+    [
+        _guard_with_raise,
+        _guard_with_nested_raise,
+        _guard_with_assert,
+        _guard_with_try,
+        _guard_with_context_manager,
+        _guard_with_loop,
+        _guard_with_call,
+    ],
+)
+def test_cropped_function_keeps_guards(guarded_function):
+    """
+    Logic that can stop the function before it returns has to survive the crop, along
+    with everything that it reads. We still skip the unrelated expensive work.
+
+    """
+    optimized_func = crop_function_for_return_keys(guarded_function, ["a"])
+
+    with pytest.raises((PermissionError, AssertionError)):
+        optimized_func(False)
+
+    start = monotonic_ns()
+    assert optimized_func(True) == {"a": 4}
+    assert ((monotonic_ns() - start) / 1e9) < 0.05
+
+
+def test_cropped_function_keeps_indirect_inputs():
+    """
+    Values that reach the output through keyword arguments, attribute access or
+    in-place updates are still inputs of that output.
+
+    """
+
+    def combine(*, left: int, right: int) -> int:
+        return left + right
+
+    def example_function(factor: int):
+        base = _load_viewer(True)
+        x = 5 * factor
+        y: int = 10
+        y += 1
+        totals = {"count": 0}
+        totals["count"] += x
+        a = combine(left=totals["count"], right=y) + int(base.is_admin)
+        b = calculate_primes(1000000)
+        return {"a": a, "b": b}
+
+    optimized_func = crop_function_for_return_keys(example_function, ["a"], locals())
+
+    start = monotonic_ns()
+    assert optimized_func(2) == {"a": 22}
+    assert ((monotonic_ns() - start) / 1e9) < 0.05
+
+
+def _early_return(is_admin: bool):
+    if not is_admin:
+        return {"a": 0, "b": 0}
+    return {"a": 1, "b": 2}
+
+
+def _spread_return(is_admin: bool):
+    values = {"a": 1}
+    return {**values, "b": 2}
+
+
+def _implicit_key(is_admin: bool):
+    return ExampleResponse(b=2, **{"a": 1})
+
+
+def _generator(is_admin: bool):
+    yield 1
+    return {"a": 1, "b": 2}
+
+
+def _dynamic_scope(is_admin: bool):
+    a = 1
+    b = 2
+    return {"a": locals()["a"], "b": b}
+
+
+def _closure_function():
+    secret = 5
+
+    def example_function(is_admin: bool):
+        return {"a": secret, "b": 2}
+
+    return example_function
+
+
+@pytest.mark.parametrize(
+    "uncroppable_function",
+    [
+        _early_return,
+        _spread_return,
+        _implicit_key,
+        _generator,
+        _dynamic_scope,
+        _closure_function(),
+    ],
+)
+def test_uncroppable_functions_are_refused(uncroppable_function):
+    """
+    When we can't be sure that a cropped function behaves like the original for the
+    requested keys, we refuse to crop it so callers can use the original instead.
+
+    """
+    with pytest.raises(FunctionCropException):
+        crop_function_for_return_keys(uncroppable_function, ["a"])

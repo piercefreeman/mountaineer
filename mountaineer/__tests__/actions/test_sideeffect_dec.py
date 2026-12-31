@@ -5,7 +5,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from fastapi import Depends, Query, Request
+from fastapi import Depends, HTTPException, Query, Request
 from fastapi.testclient import TestClient
 from pydantic.main import BaseModel
 from starlette.datastructures import Headers
@@ -725,6 +725,116 @@ def test_layout_sideeffect_resolves_child_page_path_params(
 
     assert response.status_code == 200, response.text
     assert response.json()["sideeffect"] == {"thing_id": "abc", "tab": "files"}
+
+
+class GuardedRenderModel(RenderBase):
+    public_value: str
+    secret_value: str
+
+
+def test_experimental_render_reload_keeps_render_guards():
+    """
+    A render() that refuses to run for some requests should refuse in the same way
+    when a sideeffect re-runs a cropped version of it.
+
+    """
+
+    class GuardedController(ControllerBase):
+        url = "/guarded/"
+        view_path = "/test.tsx"
+
+        def render(self, role: str = "guest") -> GuardedRenderModel:
+            if role != "admin":
+                raise HTTPException(status_code=403, detail="Forbidden")
+            public_value = "public"
+            secret_value = "secret"
+            return GuardedRenderModel(
+                public_value=public_value,
+                secret_value=secret_value,
+            )
+
+        @sideeffect(
+            reload=(GuardedRenderModel.secret_value,),
+            experimental_render_reload=True,
+        )
+        def refresh(self) -> None:
+            pass
+
+    app = AppController(view_root=Path())
+    controller = GuardedController()
+    app.register(controller)
+
+    client = TestClient(app.app)
+
+    response = client.post(
+        "/internal/api/guarded_controller/refresh",
+        json={},
+        headers={"referer": "http://example.com/guarded/"},
+    )
+    assert response.status_code == 403, response.text
+
+    response = client.post(
+        "/internal/api/guarded_controller/refresh",
+        json={},
+        headers={"referer": "http://example.com/guarded/?role=admin"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"sideeffect": {"secret_value": "secret"}}
+
+
+def test_experimental_render_reload_falls_back_to_full_render(
+    caplog: pytest.LogCaptureFixture,
+):
+    """
+    If render() can't be cropped safely we run the full render() instead, and let
+    the developer know that this sideeffect is taking the slow path.
+
+    """
+
+    class EarlyReturnController(ControllerBase):
+        url = "/early/"
+        view_path = "/test.tsx"
+
+        def render(self, role: str = "guest") -> GuardedRenderModel:
+            if role != "admin":
+                return GuardedRenderModel(public_value="public", secret_value="")
+            return GuardedRenderModel(public_value="public", secret_value="secret")
+
+        @sideeffect(
+            reload=(GuardedRenderModel.secret_value,),
+            experimental_render_reload=True,
+        )
+        def refresh(self) -> None:
+            pass
+
+    app = AppController(view_root=Path())
+    controller = EarlyReturnController()
+    app.register(controller)
+
+    client = TestClient(app.app)
+
+    with caplog.at_level("WARNING"):
+        for role, expected_secret in [
+            ("guest", ""),
+            ("admin", "secret"),
+            ("guest", ""),
+        ]:
+            response = client.post(
+                "/internal/api/early_return_controller/refresh",
+                json={},
+                headers={"referer": f"http://example.com/early/?role={role}"},
+            )
+            assert response.status_code == 200, response.text
+            assert response.json() == {"sideeffect": {"secret_value": expected_secret}}
+
+    fallback_warnings = [
+        record
+        for record in caplog.records
+        if record.levelname == "WARNING" and "EarlyReturnController" in record.message
+    ]
+    # Only warn the first time, not on every request
+    assert len(fallback_warnings) == 1
+    assert "refresh" in fallback_warnings[0].message
 
 
 @pytest.mark.parametrize(
