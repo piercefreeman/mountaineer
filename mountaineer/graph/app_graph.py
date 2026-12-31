@@ -1,9 +1,10 @@
 from dataclasses import dataclass, field
 from inspect import Parameter, signature
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Type
+from typing import TYPE_CHECKING, Annotated, Callable, Type, get_args, get_origin
 
-from fastapi import APIRouter
+from fastapi import APIRouter, params as fastapi_params
+from inflection import underscore
 
 from mountaineer.actions.fields import FunctionMetadata
 from mountaineer.controller import ControllerBase
@@ -76,6 +77,14 @@ class ControllerDefinition:
     children: list["ControllerDefinition"] = field(default_factory=list)
     """
     Child layout controllers that this layout controller modifies.
+    """
+
+    render_aliases: dict[str, dict[str, str]] = field(default_factory=dict)
+    """
+    Parameters of parent layouts that this controller's route resolves under
+    another name, because the controller has a parameter of its own with the
+    same name that is resolved differently. Maps the layout's class name to
+    {name in the layout's render(): name in this controller's route}.
     """
 
     def get_url_for_metadata(self, metadata: FunctionMetadata):
@@ -326,30 +335,120 @@ class AppGraph:
 
         # For any additional arguments provided by the reference, inject them into
         # the target controller
-        # For duplicate ones, the target controller should win
-        for parameter in reference_parameters:
-            if parameter.name not in target_signature.parameters:
-                target_parameters.append(
-                    parameter.replace(
-                        kind=Parameter.KEYWORD_ONLY,
-                    )
-                )
-            else:
-                # We only throw an error if the types are different. If they're the same we assume
-                # that the resolution is intended to be shared.
-                target_annotation_type = target_signature.parameters[
-                    parameter.name
-                ].annotation
-                reference_annotation_type = parameter.annotation
+        target_names = {parameter.name for parameter in target_parameters}
+        reference_name = reference_controller.controller.__class__.__name__
 
-                if target_annotation_type != reference_annotation_type:
+        for parameter in reference_parameters:
+            injected = parameter.replace(kind=Parameter.KEYWORD_ONLY)
+
+            if parameter.name in target_signature.parameters:
+                target_parameter = target_signature.parameters[parameter.name]
+
+                # Declared the same way in both, so one resolved value is
+                # correct for both of them
+                if _resolve_identically(target_parameter, parameter):
+                    continue
+
+                if _is_dependency(parameter):
+                    # The reference resolves this value through its own dependency.
+                    # Sharing the target's value would let the target replace it:
+                    # a page's {user_id} path parameter would stand in for a
+                    # layout's user_id = Depends(require_user). Resolve it under
+                    # a name of its own instead.
+                    alias = (
+                        f"mountaineer_{underscore(reference_name)}__{parameter.name}"
+                    )
+                    target_controller.render_aliases.setdefault(reference_name, {})[
+                        parameter.name
+                    ] = alias
+                    injected = injected.replace(name=alias)
+                elif (
+                    target_parameter.annotation != parameter.annotation
+                    or _is_request_field(parameter)
+                    or _is_request_field(target_parameter)
+                ):
                     raise TypeError(
                         f"Duplicate parameter {parameter.name} in {target_controller.controller} and {reference_controller.controller}.\n"
-                        f"Conflicting types: {target_annotation_type} vs {reference_annotation_type}"
+                        f"Conflicting types: {_describe(target_parameter)} vs {_describe(parameter)}"
                     )
+                else:
+                    # Plain parameters of the same type: the target wins
+                    continue
+
+            if injected.name not in target_names:
+                target_parameters.append(injected)
+                target_names.add(injected.name)
 
         target_controller.route.view_route.__signature__ = target_signature.replace(  # type: ignore
             parameters=target_parameters
         )
 
         return target_controller
+
+
+def _annotation_markers(parameter: Parameter):
+    if get_origin(parameter.annotation) is Annotated:
+        return list(get_args(parameter.annotation)[1:])
+    return []
+
+
+def _is_dependency(parameter: Parameter):
+    """
+    Whether FastAPI resolves this parameter by calling a dependency, instead
+    of reading it from the request.
+
+    """
+    return any(
+        isinstance(marker, fastapi_params.Depends)
+        for marker in [parameter.default, *_annotation_markers(parameter)]
+    )
+
+
+def _is_request_field(parameter: Parameter):
+    """
+    Whether this parameter names where in the request it is read from, like
+    Header() or Cookie().
+
+    """
+    return any(
+        isinstance(marker, fastapi_params.Param | fastapi_params.Body)
+        for marker in [parameter.default, *_annotation_markers(parameter)]
+    )
+
+
+def _same_marker(first, second):
+    if first is second:
+        return True
+    if type(first) is not type(second):
+        return False
+    try:
+        if first == second:
+            return True
+    except Exception:
+        pass
+    # Query(), Header() and the like compare by identity, but describe
+    # everything about themselves in their repr
+    if isinstance(first, fastapi_params.Param | fastapi_params.Body):
+        return repr(first) == repr(second)
+    return False
+
+
+def _resolve_identically(first: Parameter, second: Parameter):
+    first_markers = _annotation_markers(first)
+    second_markers = _annotation_markers(second)
+    first_type = get_args(first.annotation)[0] if first_markers else first.annotation
+    second_type = (
+        get_args(second.annotation)[0] if second_markers else second.annotation
+    )
+    return (
+        first_type == second_type
+        and len(first_markers) == len(second_markers)
+        and all(map(_same_marker, first_markers, second_markers))
+        and _same_marker(first.default, second.default)
+    )
+
+
+def _describe(parameter: Parameter):
+    if parameter.default is Parameter.empty:
+        return f"{parameter.annotation}"
+    return f"{parameter.annotation} = {parameter.default!r}"
