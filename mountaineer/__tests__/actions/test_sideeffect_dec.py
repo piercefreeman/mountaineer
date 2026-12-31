@@ -5,7 +5,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from fastapi import Depends, Request
+from fastapi import Depends, Query, Request
 from fastapi.testclient import TestClient
 from pydantic.main import BaseModel
 from starlette.datastructures import Headers
@@ -725,3 +725,100 @@ def test_layout_sideeffect_resolves_child_page_path_params(
 
     assert response.status_code == 200, response.text
     assert response.json()["sideeffect"] == {"thing_id": "abc", "tab": "files"}
+
+
+@pytest.mark.parametrize(
+    "referer, expected_status, expected_render_args",
+    [
+        ("http://testserver/invoices/7?page_size=50", 200, [(7, 50)]),
+        ("http://testserver/invoices/7", 200, [(7, 10)]),
+        # Wrong type for the path parameter
+        ("http://testserver/invoices/abc", 422, []),
+        ("http://testserver/invoices/7%20and%20more", 422, []),
+        # Right type, but outside the constraint declared on the query field
+        ("http://testserver/invoices/7?page_size=999999", 422, []),
+        ("http://testserver/invoices/7?page_size=abc", 422, []),
+    ],
+)
+def test_sideeffect_validates_render_parameters(
+    tmp_path: Path,
+    referer: str,
+    expected_status: int,
+    expected_render_args: list[tuple[int, int]],
+):
+    """
+    The render() that follows a sideeffect takes its parameters from the page in the
+    referer. Those should be parsed in the same way as a direct request for that page:
+    values that don't match the declared types and constraints are a 422, and render()
+    isn't called with them.
+
+    """
+    (tmp_path / "page.tsx").write_text("")
+    render_args: list[tuple[Any, Any]] = []
+
+    class InvoiceRender(RenderBase):
+        invoice_id: int
+        page_size: int
+
+    class InvoiceController(ControllerBase):
+        url = "/invoices/{invoice_id}"
+        view_path = "/page.tsx"
+
+        async def render(
+            self,
+            invoice_id: int,
+            page_size: int = Query(10, le=100),
+        ) -> InvoiceRender:
+            render_args.append((invoice_id, page_size))
+            return InvoiceRender(invoice_id=invoice_id, page_size=page_size)
+
+        @sideeffect
+        async def poke(self) -> None:
+            pass
+
+    app = AppController(view_root=tmp_path)
+    app.register(InvoiceController())
+
+    with TestClient(app.app) as client:
+        response = client.post(
+            "/internal/api/invoice_controller/poke",
+            headers={"referer": referer},
+        )
+
+    assert response.status_code == expected_status, response.text
+    assert render_args == expected_render_args
+
+
+def test_sideeffect_decodes_referer_path_params(tmp_path: Path):
+    """
+    Path parameters taken from the referer should be percent-decoded, like the ones
+    that the server hands to render() for a direct request of the page.
+
+    """
+    (tmp_path / "page.tsx").write_text("")
+
+    class TagRender(RenderBase):
+        name: str
+
+    class TagController(ControllerBase):
+        url = "/tags/{name}"
+        view_path = "/page.tsx"
+
+        async def render(self, name: str) -> TagRender:
+            return TagRender(name=name)
+
+        @sideeffect
+        async def poke(self) -> None:
+            pass
+
+    app = AppController(view_root=tmp_path)
+    app.register(TagController())
+
+    with TestClient(app.app) as client:
+        response = client.post(
+            "/internal/api/tag_controller/poke",
+            headers={"referer": "http://testserver/tags/hello%20world"},
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["sideeffect"] == {"name": "hello world"}

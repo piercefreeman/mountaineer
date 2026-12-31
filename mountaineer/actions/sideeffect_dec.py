@@ -13,7 +13,7 @@ from typing import (
     TypeVar,
     overload,
 )
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -280,7 +280,9 @@ async def get_render_parameters(
     view_request = Request(
         {
             "type": request.scope["type"],
-            "path": parsed_path.path,
+            # ASGI servers percent-decode the path before it reaches the application, so
+            # do the same for the one that we lift out of the referer
+            "path": unquote(parsed_path.path),
             "query_string": parsed_path.query.encode(),
             "headers": request.headers.raw,
             "http_version": request.scope["http_version"],
