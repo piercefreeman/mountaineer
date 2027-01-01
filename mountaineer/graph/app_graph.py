@@ -193,9 +193,14 @@ class AppGraph:
         # Layout controllers are unique - if we're re-registering a layout controller,
         # it's likely because we have a concrete implementation of a synthetic controller that
         # we created based on the disk hierarchy alone
+        #
+        # Compare real paths: the synthetic controller is registered under the
+        # resolved layout path, which differs from the declared one when the
+        # view root is reached through a symlink.
         if isinstance(controller, LayoutControllerBase):
+            real_view_path = Path(view_path).resolve()
             for definition in self.controllers:
-                if definition.view_path.absolute() == view_path.absolute():
+                if Path(definition.view_path).resolve() == real_view_path:
                     controller_definition = definition
                     break
 
