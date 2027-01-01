@@ -51,6 +51,8 @@ Keyword arguments can be chained as you expect to customize the sideeffect behav
 
     A sideeffect resolves the dependencies of the page's `render()` and of every layout above it, so a `Depends(require_admin)` on any of them also guards the sideeffect. It doesn't run the `render()` body of those layouts, so checks that you write there are skipped. See [Permission Checks in Layouts](/guides/views#permission-checks-in-layouts).
 
+    These dependencies run for the page that the browser says it's on, which a caller can set to any page they're able to load. A dependency that checks a path or query parameter of the page, like `require_member(org_id)` for `/orgs/{org_id}/settings`, is resolved with the sideeffect's own argument where the two share a name: `rotate_key(org_id=2)` is checked for org 2, whatever page it's called from. An argument under another name, or a field of a request body, isn't checked by the page. Guard those with a dependency of the sideeffect itself.
+
 You call the sideeffect from the client through the serverState variable:
 
 ```typescript

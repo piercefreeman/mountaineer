@@ -44,7 +44,6 @@ from mountaineer.dependencies.base import (
     isolate_dependency_only_function,
     strip_depends_from_signature,
 )
-from mountaineer.dependencies.overrides import get_dependency_overrides
 from mountaineer.exceptions import APIException
 
 if TYPE_CHECKING:
@@ -241,11 +240,7 @@ def _build_streaming_inner(func: Callable) -> Callable:
         # response, which is no longer possible once the stream has been opened.
         dependency_stack = AsyncExitStack()
         dep_values = await dependency_stack.enter_async_context(
-            get_function_dependencies(
-                callable=dep_fn,
-                request=request,
-                dependency_overrides=get_dependency_overrides(request),
-            )
+            get_function_dependencies(callable=dep_fn, request=request)
         )
 
         async def generate():
