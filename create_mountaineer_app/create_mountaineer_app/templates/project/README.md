@@ -66,6 +66,8 @@ docker compose down -v
 docker compose up -d --build
 ```
 
+The webapp and Postgres ports are published on `127.0.0.1` only, so other machines on your network can't reach them. The database password was generated with the project and lives in `.env`, which git ignores: someone who clones the repository needs their own `.env` with a `POSTGRES_PASSWORD` before `docker compose up` will start.
+
 Use `Dockerfile.local` for local iteration and `Dockerfile` for the production image.
 
 {% if use_github_actions %}

@@ -6,6 +6,8 @@ if sys.version_info >= (3, 11):
 else:
     from toml import loads as toml_loads
 
+from yaml import safe_load as yaml_load
+
 from create_mountaineer_app.builder import build_project
 from create_mountaineer_app.enums import PackageManager
 from create_mountaineer_app.generation import ProjectMetadata
@@ -201,3 +203,60 @@ def test_project_template_build_adds_database_setup_guard(tmp_path: Path):
     assert "refresh this page" in database_setup_view.lower()
     assert "create table" not in bootstrap_sql
     assert "insert into" not in bootstrap_sql
+
+
+def _local_project(path: Path) -> ProjectMetadata:
+    metadata = ProjectMetadata(
+        project_name="my_project",
+        author_name="John Appleseed",
+        author_email="test@email.com",
+        project_path=path,
+        package_manager=PackageManager.UV,
+        use_tailwind=False,
+        editor_config=None,
+        create_stub_files=False,
+        mountaineer_min_version="0.2.5",
+        mountaineer_dev_path=None,
+    )
+    build_project(metadata, install_deps=False)
+    return metadata
+
+
+def test_project_compose_publishes_ports_to_this_machine_only(tmp_path: Path):
+    _local_project(tmp_path)
+
+    compose = yaml_load((tmp_path / "docker-compose.yml").read_text())
+    published = [
+        port for service in compose["services"].values() for port in service["ports"]
+    ]
+    # The webapp and the database, neither reachable from the network.
+    assert len(published) == 2
+    for port in published:
+        assert port.startswith("127.0.0.1:"), port
+
+
+def test_project_database_password_is_unique_and_kept_out_of_git(tmp_path: Path):
+    first = _local_project(tmp_path / "first")
+    second = _local_project(tmp_path / "second")
+    assert first.postgres_password != second.postgres_password
+    assert len(first.postgres_password) >= 32
+
+    for metadata in (first, second):
+        project = metadata.project_path
+        # The app and docker compose both read the password from .env...
+        assert (
+            f"POSTGRES_PASSWORD='{metadata.postgres_password}'"
+            in (project / ".env").read_text().splitlines()
+        )
+        # ...and it appears in no file that git tracks.
+        ignored = (project / ".gitignore").read_text().splitlines()
+        assert ".env" in ignored
+        for file in project.rglob("*"):
+            if file.is_file() and file.name != ".env":
+                assert metadata.postgres_password not in file.read_text(
+                    errors="ignore"
+                ), file
+
+        compose = yaml_load((project / "docker-compose.yml").read_text())
+        for service in compose["services"].values():
+            assert "${POSTGRES_PASSWORD" in service["environment"]["POSTGRES_PASSWORD"]
