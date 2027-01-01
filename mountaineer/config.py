@@ -35,6 +35,9 @@ class ConfigBase(BaseSettings, metaclass=ConfigMeta):
     # we include frontend artifacts for the hot-reloading server.
     ENVIRONMENT: str = "development"
 
+    # Serve the OpenAPI schema, Swagger UI, and ReDoc. Defaults to development only.
+    OPENAPI_ENABLED: bool | None = None
+
     model_config = {"frozen": True}
 
 

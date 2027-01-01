@@ -62,7 +62,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 #
 FROM python:3.14-slim-bookworm AS final
 
-ARG ENVIRONMENT=development
+ARG ENVIRONMENT=production
 ENV ENVIRONMENT=${ENVIRONMENT}
 
 RUN apt-get update \

@@ -79,6 +79,7 @@ COPY --from=builder --chown=appuser:appuser /app/{my_webapp} ./{my_webapp}
 
 USER appuser
 
+ENV ENVIRONMENT=production
 ENV VIRTUAL_ENV=/app/.venv
 ENV PATH="/app/.venv/bin:${PATH}"
 
@@ -89,6 +90,21 @@ CMD ["uvicorn", "{my_webapp}.main:app", "--host", "0.0.0.0", "--port", "3000"]
 The final image does not include Node.js or Vite. Production serves Vite's
 browser artifacts as static files and executes its self-contained SSR artifacts
 inside Mountaineer's embedded V8 runtime.
+
+## OpenAPI and interactive docs
+
+By default, Mountaineer serves the OpenAPI schema (`/openapi.json`), Swagger UI
+(`/docs`), and ReDoc (`/redoc`) only in development. `mountaineer-prod` disables
+these routes automatically. If you run Uvicorn directly, pass your `ConfigBase`
+settings to `AppController` and set `ENVIRONMENT=production` as shown above.
+
+To publish all three in production, set `OPENAPI_ENABLED=true` in the environment
+and restart the app. Set it to `false` to disable them in development. Both
+settings are read by `ConfigBase`.
+
+An explicit `openapi_url` in `AppController`'s `fastapi_args` takes precedence over
+this setting. For example, `fastapi_args={"openapi_url": "/schema.json"}` enables
+the schema and docs even for apps that don't pass a config object.
 
 ## Scaling Server Rendering
 
