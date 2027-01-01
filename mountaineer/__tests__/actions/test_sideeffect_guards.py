@@ -29,6 +29,17 @@ from mountaineer.controller import ControllerBase
 from mountaineer.controller_layout import LayoutControllerBase
 from mountaineer.render import RenderBase
 
+
+@pytest.fixture
+def view_root(tmp_path: Path) -> Path:
+    page_dir = tmp_path / "admin" / "users"
+    page_dir.mkdir(parents=True)
+    (tmp_path / "admin" / "layout.tsx").write_text("")
+    (page_dir / "layout.tsx").write_text("")
+    (page_dir / "page.tsx").write_text("")
+    return tmp_path
+
+
 SECRETS = {1: "alice-key", 2: "bob-key"}
 
 
@@ -45,16 +56,6 @@ def require_admin(request: Request) -> int:
     if request.cookies.get("role") != "admin":
         raise HTTPException(status_code=401, detail="admin only")
     return 99
-
-
-@pytest.fixture
-def view_root(tmp_path: Path) -> Path:
-    page_dir = tmp_path / "admin" / "users"
-    page_dir.mkdir(parents=True)
-    (tmp_path / "admin" / "layout.tsx").write_text("")
-    (page_dir / "layout.tsx").write_text("")
-    (page_dir / "page.tsx").write_text("")
-    return tmp_path
 
 
 def post_refresh(
