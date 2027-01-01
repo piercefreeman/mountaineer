@@ -24,6 +24,20 @@ from mountaineer.frontend import FrontendEntry
 from mountaineer.render import RenderBase
 
 
+@pytest.fixture
+def view_root(tmp_path: Path) -> Path:
+    (tmp_path / "page.tsx").write_text("")
+    return tmp_path
+
+
+@pytest.fixture
+def org_view_root(tmp_path: Path) -> Path:
+    (tmp_path / "orgs").mkdir()
+    (tmp_path / "orgs" / "layout.tsx").write_text("")
+    (tmp_path / "orgs" / "page.tsx").write_text("")
+    return tmp_path
+
+
 class SecretRender(RenderBase):
     secret: str
 
@@ -109,12 +123,6 @@ def make_app(view_root: Path, guard, calls: list[str]) -> AppController:
             client_imports=("/static/page.js",),
         )
     return app
-
-
-@pytest.fixture
-def view_root(tmp_path: Path) -> Path:
-    (tmp_path / "page.tsx").write_text("")
-    return tmp_path
 
 
 GUARDS = {
@@ -275,14 +283,6 @@ def make_org_app(view_root: Path, keys: dict[int, str], url: str) -> AppControll
     app.register(OrgLayout())
     app.register(OrgController())
     return app
-
-
-@pytest.fixture
-def org_view_root(tmp_path: Path) -> Path:
-    (tmp_path / "orgs").mkdir()
-    (tmp_path / "orgs" / "layout.tsx").write_text("")
-    (tmp_path / "orgs" / "page.tsx").write_text("")
-    return tmp_path
 
 
 @pytest.mark.parametrize(

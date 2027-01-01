@@ -34,13 +34,14 @@ def get_parameter_annotations(func: Callable[..., Any]) -> dict[str, Any]:
     """
     target = _type_hint_target(func)
     namespaces = _namespaces(target)
-    try:
-        hints = get_type_hints(target, include_extras=True, **namespaces)
-    except Exception:
-        hints = {
-            name: _evaluate(annotation, namespaces)
-            for name, annotation in _declared_annotations(target).items()
-        }
+    # Not get_type_hints() on the function itself: it gives up on all of the
+    # annotations once one of them fails, and before Python 3.11 it wraps the
+    # annotation of a parameter that defaults to None in Optional[], which hides
+    # the metadata of an Annotated[].
+    hints = {
+        name: _evaluate(annotation, namespaces)
+        for name, annotation in _declared_annotations(target).items()
+    }
 
     annotations: dict[str, Any] = {}
     for name, parameter in get_signature(func).parameters.items():
@@ -127,12 +128,13 @@ def _declared_annotations(target: Any) -> dict[str, Any]:
 
 
 def _evaluate(annotation: Any, namespaces: dict[str, dict[str, Any]]) -> Any:
-    if not isinstance(annotation, str):
+    if annotation is Parameter.empty:
         return annotation
 
     def carrier():
         pass
 
+    # Evaluates strings, and the forward references within other annotations
     carrier.__annotations__ = {"value": annotation}
     try:
         return get_type_hints(carrier, include_extras=True, **namespaces)["value"]
