@@ -239,3 +239,16 @@ class MyController(ControllerBase):
 !!! warning
 
     Actions are publicly exposed to the Internet by default. It's up to you to secure them with authentication if they should only be accessible by a certain portion of your userbase.
+
+## Cross-Site Requests
+
+Actions run with the cookies of whoever is signed in, so they refuse requests that a browser sends on behalf of another site. Mountaineer reads the `Sec-Fetch-Site` and `Origin` headers that browsers attach to every such request and answers with a `403` unless the request came from one of your app's own pages. Requests that carry neither header, like those from scripts, tests, or other servers, aren't affected.
+
+Sibling subdomains count as other sites. If a page on another origin does need to call your actions, list that origin in your config:
+
+```python
+class AppConfig(ConfigBase):
+    ACTION_TRUSTED_ORIGINS: list[str] = ["https://admin.example.com"]
+```
+
+This covers actions only. Endpoints that you add to the FastAPI app yourself need their own protection.
