@@ -38,6 +38,10 @@ class ConfigBase(BaseSettings, metaclass=ConfigMeta):
     # Serve the OpenAPI schema, Swagger UI, and ReDoc. Defaults to development only.
     OPENAPI_ENABLED: bool | None = None
 
+    # Actions refuse requests that a browser sends from another origin. List the
+    # origins that may call them anyway, like "https://admin.example.com".
+    ACTION_TRUSTED_ORIGINS: list[str] = []
+
     model_config = {"frozen": True}
 
 

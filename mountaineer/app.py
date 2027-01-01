@@ -12,7 +12,7 @@ from time import monotonic_ns
 from typing import Any, Callable, Type, cast
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError as RequestValidationErrorRaw
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -29,6 +29,7 @@ from mountaineer.actions import (
     get_function_metadata,
     init_function_metadata,
 )
+from mountaineer.actions.cross_site import reject_cross_site_requests
 from mountaineer.annotation_helpers import MountaineerUnsetValue
 from mountaineer.config import ConfigBase
 from mountaineer.constants import DEFAULT_STATIC_DIR
@@ -489,7 +490,15 @@ class AppController:
             )
 
         # Create a wrapper router for each controller to hold the side-effects
-        controller_api = APIRouter()
+        controller_api = APIRouter(
+            dependencies=[
+                Depends(
+                    reject_cross_site_requests(
+                        self.config.ACTION_TRUSTED_ORIGINS if self.config else ()
+                    )
+                )
+            ]
+        )
         controller_url_prefix = (
             f"{self.internal_api_prefix}/{underscore(controller.__class__.__name__)}"
         )

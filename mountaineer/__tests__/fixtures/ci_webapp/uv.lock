@@ -360,7 +360,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = ">=8.1.7,<9.0.0" },
-    { name = "fastapi", specifier = ">=0.114.1,<1.0.0" },
+    { name = "fastapi", specifier = ">=0.132.0,<1.0.0" },
     { name = "inflection", specifier = ">=0.5.1,<1.0.0" },
     { name = "mountaineer-di", specifier = ">=0.3.2,<1.0.0" },
     { name = "mountaineer-exceptions", specifier = ">=0.1.1" },
