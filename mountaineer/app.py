@@ -310,10 +310,12 @@ class AppController:
         )
 
         # If we just registered a layout controller, we need to add it to the graph
+        # Keyed by the real path, like the lookups in _get_layout_for_path. A view
+        # root reached through a symlink otherwise misses this controller and
+        # wraps its pages in a synthetic layout without its render() dependencies.
         if isinstance(controller, LayoutControllerBase):
-            self.path_to_layout[str(controller_definition.view_path.absolute())] = (
-                controller_definition
-            )
+            layout_key = str(controller_definition.view_path.resolve().absolute())
+            self.path_to_layout[layout_key] = controller_definition
 
         # We might have added a fresh root path to the graph with this addition, so we should
         # scan the file path for layout files that might wrap this controller

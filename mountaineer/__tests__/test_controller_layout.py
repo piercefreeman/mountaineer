@@ -236,3 +236,77 @@ def test_page_path_param_conflicting_with_layout_request_field_is_rejected(
     app.register(CookieLayout())
     with pytest.raises(TypeError, match="Duplicate parameter token"):
         app.register(TokenPage())
+
+
+@pytest.mark.parametrize("page_first", [False, True])
+def test_layout_guard_applies_through_symlinked_view_root(
+    tmp_path: Path, page_first: bool
+):
+    """
+    Deployments often reach the views through a symlink, like a `current`
+    link to the active release. The layout controller must still wrap its
+    pages there, otherwise its dependencies (and any auth guard among them)
+    silently stop running.
+
+    """
+    release_root = tmp_path / "releases" / "42"
+    real_view_root = release_root / "views"
+    (real_view_root / "admin" / "exports").mkdir(parents=True)
+    (real_view_root / "admin" / "layout.tsx").write_text("export default () => null;")
+    (real_view_root / "admin" / "exports" / "page.tsx").write_text(
+        "export default () => null;"
+    )
+    try:
+        (tmp_path / "current").symlink_to(release_root, target_is_directory=True)
+    except OSError:
+        pytest.skip("Symlinks are not available on this platform")
+
+    def require_admin(authorization: str | None = Header(None)) -> str:
+        if authorization != "admin-token":
+            raise HTTPException(status_code=403)
+        return "admin"
+
+    class AdminRender(RenderBase):
+        role: str
+
+    class ExportsRender(RenderBase):
+        job_id: str
+
+    class AdminLayout(LayoutControllerBase):
+        view_path = "/admin/layout.tsx"
+
+        def render(self, role: str = Depends(require_admin)) -> AdminRender:
+            return AdminRender(role=role)
+
+    class ExportsPage(ControllerBase):
+        url = "/admin/exports"
+        view_path = "/admin/exports/page.tsx"
+
+        def render(self) -> ExportsRender:
+            return ExportsRender(job_id="export-job")
+
+    app = AppController(view_root=tmp_path / "current" / "views")
+    controllers = [AdminLayout(), ExportsPage()]
+    for controller in reversed(controllers) if page_first else controllers:
+        app.register(controller)
+    for definition in app.graph.controllers:
+        definition.frontend = FrontendEntry(
+            server_script="var SSR = {x: () => ''};",
+            client_imports=("/static/page.js",),
+        )
+    navigate = {"X-Mountaineer-Navigate": "1"}
+
+    with TestClient(app.app) as client:
+        anonymous = client.get("/admin/exports", headers=navigate)
+        admin = client.get(
+            "/admin/exports",
+            headers={**navigate, "Authorization": "admin-token"},
+        )
+
+    assert anonymous.status_code == 403
+    assert "export-job" not in anonymous.text
+
+    assert admin.status_code == 200
+    server_data = admin.json()["server_data"]
+    assert server_data["AdminLayout"]["role"] == "admin"
+    assert server_data["ExportsPage"]["job_id"] == "export-job"
