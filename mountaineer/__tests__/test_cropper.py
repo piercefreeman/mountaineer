@@ -231,6 +231,134 @@ def test_cropped_function_keeps_guards(guarded_function):
     assert ((monotonic_ns() - start) / 1e9) < 0.05
 
 
+def _require_admin(is_admin: bool) -> _Viewer:
+    if not is_admin:
+        raise PermissionError("Forbidden")
+    return _Viewer(is_admin)
+
+
+def _guard_assigned_unused(is_admin: bool):
+    _viewer = _require_admin(is_admin)
+    a = calculate_primes(10)
+    b = calculate_primes(1000000)
+    return {"a": a, "b": b}
+
+
+def _guard_assigned_annotated(is_admin: bool):
+    viewer: _Viewer = _require_admin(is_admin)
+    a = calculate_primes(10)
+    b = calculate_primes(1000000)
+    return {"a": a, "b": b, "viewer": viewer.is_admin}
+
+
+def _guard_assigned_for_other_key(is_admin: bool):
+    viewer = _require_admin(is_admin)
+    label = str(viewer.is_admin)
+    a = calculate_primes(10)
+    b = calculate_primes(1000000)
+    return {"a": a, "b": b, "label": label}
+
+
+def _guard_assigned_converted_for_other_key(is_admin: bool):
+    viewer = _require_admin(is_admin)
+    a = calculate_primes(10)
+    b = calculate_primes(1000000)
+    return {"a": a, "b": b, "viewer": repr(viewer)}
+
+
+def _guard_assigned_in_branch(is_admin: bool):
+    if True:
+        _viewer = _require_admin(is_admin)
+        b = calculate_primes(1000000)
+    a = calculate_primes(10)
+    return {"a": a, "b": b}
+
+
+def _guard_in_condition(is_admin: bool):
+    b = 0
+    if _require_admin(is_admin):
+        b = calculate_primes(1000000)
+    a = calculate_primes(10)
+    return {"a": a, "b": b}
+
+
+def _guard_in_walrus(is_admin: bool):
+    b = calculate_primes(1000000 if (viewer := _require_admin(is_admin)) else 0)
+    a = calculate_primes(10)
+    return {"a": a, "b": b, "viewer": viewer.is_admin}
+
+
+def _guard_chained_assignment(is_admin: bool):
+    b = _viewer = _require_admin(is_admin)
+    a = calculate_primes(10)
+    return {"a": a, "b": b}
+
+
+def _guard_subscript(is_admin: bool):
+    _allowed = {True: "ok"}[is_admin]
+    a = calculate_primes(10)
+    b = calculate_primes(1000000)
+    return {"a": a, "b": b}
+
+
+@pytest.mark.parametrize(
+    "guarded_function,skips_b",
+    [
+        (_guard_assigned_unused, True),
+        (_guard_assigned_annotated, True),
+        (_guard_assigned_for_other_key, True),
+        (_guard_assigned_converted_for_other_key, True),
+        (_guard_assigned_in_branch, True),
+        (_guard_in_condition, True),
+        # The guard is part of the expensive statement, so that has to run too
+        (_guard_in_walrus, False),
+        (_guard_chained_assignment, True),
+        (_guard_subscript, True),
+    ],
+)
+def test_cropped_function_keeps_assigned_guards(guarded_function, skips_b: bool):
+    """
+    A permission check that returns a value is often written as an assignment, whose
+    variable may have nothing to do with the requested keys.
+
+    """
+    optimized_func = crop_function_for_return_keys(guarded_function, ["a"])
+
+    with pytest.raises((PermissionError, KeyError)):
+        optimized_func(False)
+
+    start = monotonic_ns()
+    assert optimized_func(True) == {"a": 4}
+    if skips_b:
+        assert ((monotonic_ns() - start) / 1e9) < 0.05
+
+
+MAINTENANCE_MODE = False
+
+
+def _reads_module_flag():
+    if MAINTENANCE_MODE:
+        raise PermissionError("Down for maintenance")
+    return {"a": 1, "b": 2}
+
+
+def test_cropped_function_reads_live_globals(monkeypatch: pytest.MonkeyPatch):
+    """
+    Cropped functions are cached, so they can't hold on to the module's variables as
+    they were at the time of the crop.
+
+    """
+    original = _reads_module_flag
+    optimized_func = crop_function_for_return_keys(original, ["a"])
+    assert optimized_func() == {"a": 1}
+    # Compiling the cropped function doesn't replace the original
+    assert _reads_module_flag is original
+
+    monkeypatch.setitem(globals(), "MAINTENANCE_MODE", True)
+    with pytest.raises(PermissionError):
+        optimized_func()
+
+
 def test_cropped_function_keeps_indirect_inputs():
     """
     Values that reach the output through keyword arguments, attribute access or

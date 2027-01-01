@@ -566,8 +566,14 @@ async def test_controller_and_layout_request_handling():
                 ),
             }
 
-        # First call uses standard params, second uses layout params
-        mock_get_params.side_effect = [mock_standard_params(), mock_layout_params()]
+        # First call uses standard params, second uses layout params. Each of them resolves
+        # the parameters twice: to guard the sideeffect, and for the render() that follows.
+        mock_get_params.side_effect = [
+            mock_standard_params(),
+            mock_standard_params(),
+            mock_layout_params(),
+            mock_layout_params(),
+        ]
 
         # Call sideeffects directly to use our mocks
         standard_sideeffect_result = await standard_controller.standard_sideeffect(

@@ -44,6 +44,7 @@ from mountaineer.dependencies.base import (
     isolate_dependency_only_function,
     strip_depends_from_signature,
 )
+from mountaineer.dependencies.overrides import get_dependency_overrides
 from mountaineer.exceptions import APIException
 
 if TYPE_CHECKING:
@@ -243,6 +244,7 @@ def _build_streaming_inner(func: Callable) -> Callable:
             get_function_dependencies(
                 callable=dep_fn,
                 request=request,
+                dependency_overrides=get_dependency_overrides(request),
             )
         )
 
