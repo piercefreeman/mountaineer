@@ -13,6 +13,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError
 
+from mountaineer.actions.sideeffect_dec import sideeffect
 from mountaineer.app import AppController
 from mountaineer.config import ConfigBase
 from mountaineer.controller import ControllerBase
@@ -233,6 +234,74 @@ def test_passthrough_fastapi_args():
 
     with TestClient(app.app):
         assert did_run_lifespan
+
+
+@pytest.mark.parametrize(
+    "environment, enabled, expected_status",
+    [
+        ("development", None, 200),
+        ("production", None, 404),
+        ("production", "true", 200),
+        ("development", "false", 404),
+    ],
+)
+def test_openapi_routes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    environment: str,
+    enabled: str | None,
+    expected_status: int,
+):
+    if enabled is None:
+        monkeypatch.delenv("OPENAPI_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("OPENAPI_ENABLED", enabled)
+    controller = AppController(
+        view_root=tmp_path, config=ConfigBase(ENVIRONMENT=environment)
+    )
+
+    class PageRender(RenderBase):
+        value: int
+
+    class PageController(ControllerBase):
+        url = "/"
+        view_path = "page.tsx"
+
+        def render(self) -> PageRender:
+            return PageRender(value=1, metadata=Metadata(title="Page"))
+
+        @sideeffect
+        def refresh(self) -> None:
+            pass
+
+    controller.register(PageController())
+    action = "/internal/api/page_controller/refresh"
+
+    with TestClient(controller.app) as client:
+        for path in ("/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"):
+            assert client.get(path).status_code == expected_status, path
+        response = client.post(action, headers={"referer": "http://testserver/"})
+        assert response.json()["sideeffect"] == {"value": 1}
+
+    assert "post" in controller.app.openapi()["paths"][action]
+
+
+def test_explicit_openapi_urls_in_production(tmp_path: Path):
+    controller = AppController(
+        view_root=tmp_path,
+        config=ConfigBase(ENVIRONMENT="production"),
+        fastapi_args={
+            "openapi_url": "/schema.json",
+            "docs_url": "/api-docs",
+            "redoc_url": None,
+        },
+    )
+
+    with TestClient(controller.app) as client:
+        assert client.get("/schema.json").json() == controller.app.openapi()
+        assert client.get("/api-docs").status_code == 200
+        for path in ("/openapi.json", "/docs", "/redoc"):
+            assert client.get(path).status_code == 404, path
 
 
 def test_unique_controller_names():

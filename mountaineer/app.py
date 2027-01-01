@@ -150,7 +150,8 @@ class AppController:
 
     fastapi_args: dict[str, Any] | None
     """
-    Override or add additional arguments to the FastAPI constructor. See
+    Override or add additional arguments to the FastAPI constructor. An explicit
+    `openapi_url` takes precedence over the `OPENAPI_ENABLED` setting. See
     the FastAPI [documentation](https://fastapi.tiangolo.com/reference/fastapi/) for
     the attributes of this constructor.
 
@@ -188,7 +189,16 @@ class AppController:
         config: ConfigBase | None = None,
         fastapi_args: dict[str, Any] | None = None,
     ):
-        self.app = FastAPI(title=name, version=version, **(fastapi_args or {}))
+        self.config = config
+        openapi_enabled = config.OPENAPI_ENABLED if config is not None else None
+        if openapi_enabled is None:
+            openapi_enabled = self.development_enabled
+
+        options = dict(fastapi_args or {})
+        if not openapi_enabled:
+            # FastAPI only registers the docs and OAuth redirect with a schema URL.
+            options.setdefault("openapi_url", None)
+        self.app = FastAPI(title=name, version=version, **options)
         self.graph = AppGraph()
         self.name = name
         self.version = version
@@ -211,11 +221,6 @@ class AppController:
 
         # Check our view directory is valid
         self._validate_view(self._view_root)
-
-        # The act of instantiating the config should register it with the
-        # global settings registry. We keep a reference to it so we can shortcut
-        # to the user-defined settings later, but this is largely optional.
-        self.config = config
 
         self.internal_api_prefix = "/internal/api"
 

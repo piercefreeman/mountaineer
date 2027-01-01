@@ -9,6 +9,7 @@ from fastapi import Response
 from pydantic import BaseModel, model_validator
 from pydantic._internal._model_construction import ModelMetaclass
 from pydantic.fields import Field, FieldInfo
+from pydantic.json_schema import SkipJsonSchema
 from typing_extensions import dataclass_transform
 
 from mountaineer.frontend import BuildMetadata
@@ -307,10 +308,9 @@ class Metadata(BaseModel):
     links: list[LinkAttribute] = []
     scripts: list[ScriptAttribute] = []
 
-    # Allows the client to specify a different response type
-    # that should occur on initial render
-    # Useful for redirects, adding cookies, etc.
-    explicit_response: Response | None = None
+    # Redirects and other explicit responses are only used during the initial
+    # render. A Response has no JSON representation in a side effect's schema.
+    explicit_response: SkipJsonSchema[Response | None] = None
 
     # If enabled, we won't attempt to use the global metadata for this route
     # Helpful for plugins or otherwise for nested routes that should escape the container

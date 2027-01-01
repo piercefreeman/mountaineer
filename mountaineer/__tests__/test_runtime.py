@@ -3,6 +3,7 @@ from typing import Literal
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 from mountaineer.app import AppController
 from mountaineer.controller import ControllerBase
@@ -38,6 +39,19 @@ def runtime_payload(
         server=ServerConfig(host="127.0.0.1", port=5006),
         dev_server_origin=dev_server_origin,
     )
+
+
+def test_production_runtime_disables_openapi_without_config(tmp_path: Path):
+    set_runtime_payload(runtime_payload("production"))
+    try:
+        app = AppController(view_root=tmp_path)
+    finally:
+        set_runtime_payload(None)
+
+    with TestClient(app.app) as client:
+        assert client.get("/openapi.json").status_code == 404
+        assert client.get("/docs").status_code == 404
+        assert client.get("/redoc").status_code == 404
 
 
 def test_production_frontend_is_resolved_from_route_definition(tmp_path: Path):
