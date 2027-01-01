@@ -34,6 +34,11 @@ from mountaineer.config import ConfigBase
 from mountaineer.constants import DEFAULT_STATIC_DIR
 from mountaineer.controller import ControllerBase
 from mountaineer.controller_layout import LayoutControllerBase
+from mountaineer.dependencies.routes import (
+    DeclarationOverrides,
+    DependencyRoute,
+    serve_with_dependencies,
+)
 from mountaineer.exceptions import (
     APIException,
     RequestValidationError,
@@ -241,6 +246,9 @@ class AppController:
         self.app.exception_handler(APIException)(self._handle_exception)
 
         self.app.openapi = self.generate_openapi  # type: ignore
+        # Dependencies are run by our own resolver. The routes have to be created
+        # after this, which are all the ones that get added to the app from here on.
+        self.app.router.dependency_overrides_provider = DeclarationOverrides(self.app)
         self.app.add_middleware(_NavigationRequestMiddleware)
 
         self.path_to_layout: dict[str, ControllerDefinition] = {}
@@ -481,15 +489,17 @@ class AppController:
                 )
             view_router = None
         else:
-            view_router = APIRouter()
-            view_router.get(controller.url)(generate_controller_html)
+            view_router = APIRouter(route_class=DependencyRoute)
+            view_router.get(controller.url)(
+                serve_with_dependencies(generate_controller_html)
+            )
             self.app.include_router(view_router)
             render_metadata.register_controller_url(
                 controller.__class__, controller.url
             )
 
         # Create a wrapper router for each controller to hold the side-effects
-        controller_api = APIRouter()
+        controller_api = APIRouter(route_class=DependencyRoute)
         controller_url_prefix = (
             f"{self.internal_api_prefix}/{underscore(controller.__class__.__name__)}"
         )
@@ -518,7 +528,7 @@ class AppController:
                 )
 
             action_path = f"/{metadata.function_name}"
-            controller_api.post(action_path)(fn)
+            controller_api.post(action_path)(serve_with_dependencies(fn))
             function_metadata = get_function_metadata(fn)
             function_metadata.register_controller_url(
                 controller.__class__, f"{controller_url_prefix}{action_path}"
@@ -1062,7 +1072,7 @@ class AppController:
                     route_list.remove(route)
 
         target_controller.route.render_router.get(target_controller.controller.url)(
-            target_controller.route.view_route
+            serve_with_dependencies(target_controller.route.view_route)
         )
 
         self.app.include_router(target_controller.route.render_router)

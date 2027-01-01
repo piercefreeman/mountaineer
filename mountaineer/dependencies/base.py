@@ -1,9 +1,11 @@
 import warnings
 
-from mountaineer_di import (
-    get_function_dependencies as get_function_dependencies,
+from mountaineer.dependencies.annotations import (
     isolate_dependency_only_function as isolate_dependency_only_function,
     strip_depends_from_signature as strip_depends_from_signature,
+)
+from mountaineer.dependencies.page import (
+    get_function_dependencies as get_function_dependencies,
 )
 
 

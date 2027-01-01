@@ -51,6 +51,8 @@ Keyword arguments can be chained as you expect to customize the sideeffect behav
 
     A sideeffect resolves the dependencies of the page's `render()` and of every layout above it, so a `Depends(require_admin)` on any of them also guards the sideeffect. It doesn't run the `render()` body of those layouts, so checks that you write there are skipped. See [Permission Checks in Layouts](/guides/views#permission-checks-in-layouts).
 
+    These dependencies run for the page that the browser says it's on, which a caller can set to any page they're able to load. A dependency that checks a path or query parameter of the page, like `require_member(org_id)` for `/orgs/{org_id}/settings`, is resolved with the sideeffect's own argument where the two share a name: `rotate_key(org_id=2)` is checked for org 2, whatever page it's called from. An argument under another name, or a field of a request body, isn't checked by the page. Guard those with a dependency of the sideeffect itself.
+
 You call the sideeffect from the client through the serverState variable:
 
 ```typescript
@@ -208,6 +210,8 @@ When defining your action functions themselves in your controller, we support ty
 - Query parameters
 - Pydantic models for JSON payloads
 - Dependency injection via `fastapi.Depends`
+
+Mountaineer runs these dependencies itself, for actions and for the `render()` of pages and layouts alike, so a dependency behaves the same wherever you declare it. FastAPI still parses, validates and documents the parameters that a dependency reads from the request, and everything you know from FastAPI applies: `Security` scopes, `app.dependency_overrides`, cleanup after a `yield`, and the `Response` and `BackgroundTasks` that a dependency asks for. Dependencies that aren't `async` run in the threadpool.
 
 We also support both sync and async functions. Sync functions will be spawned into a thread pool by default - which processes them in parallel but can tax system resources with GIL locking. Where possible, use async functions with libraries that support await constructs.
 

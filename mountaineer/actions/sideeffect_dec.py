@@ -1,4 +1,7 @@
 from contextlib import asynccontextmanager
+from datetime import date, datetime, time
+from decimal import Decimal
+from enum import Enum
 from functools import partial, wraps
 from inspect import Parameter, isawaitable, signature
 from typing import (
@@ -13,12 +16,14 @@ from typing import (
     TypeVar,
     overload,
 )
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlparse
+from uuid import UUID
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from starlette.routing import Match
+from starlette.routing import BaseRoute, Match, Route, replace_params
+from starlette.status import HTTP_400_BAD_REQUEST
 from starlette.types import Scope
 
 from mountaineer.actions.fields import (
@@ -33,6 +38,11 @@ from mountaineer.actions.fields import (
 )
 from mountaineer.controller_layout import LayoutControllerBase
 from mountaineer.cropper import FunctionCropException, crop_function_for_return_keys
+from mountaineer.dependencies.annotations import (
+    get_parameter_annotations,
+    get_signature,
+    is_dependency,
+)
 from mountaineer.dependencies.page import get_page_dependencies
 from mountaineer.exceptions import APIException
 from mountaineer.logging import LOGGER
@@ -165,6 +175,7 @@ def sideeffect(*args, **kwargs):  # type: ignore
 
             original_sig = signature(func)
             function_needs_request = "request" in original_sig.parameters
+            argument_names = _get_argument_names(func)
 
             # Must be delayed until we actually have a self reference
             # Keep a dictionary versus a single value, so we are able to support one
@@ -213,10 +224,18 @@ def sideeffect(*args, **kwargs):  # type: ignore
                 if function_needs_request:
                     func_kwargs["request"] = request
 
+                # What the caller asked the sideeffect to act on. The page is resolved
+                # for these same values, whatever page the caller claims to be on.
+                arguments = {
+                    name: func_kwargs[name]
+                    for name in argument_names
+                    if name in func_kwargs
+                }
+
                 # Refuse the requests that can't load the page before the sideeffect
                 # changes any state. These values are dropped again, since the ones that
                 # we pass to render() have to reflect the changes of the sideeffect.
-                async with get_render_parameters(self, request):
+                async with get_render_parameters(self, request, arguments):
                     pass
 
                 passthrough_values = func(self, *func_args, **func_kwargs)
@@ -226,12 +245,12 @@ def sideeffect(*args, **kwargs):  # type: ignore
                     passthrough_values = await passthrough_values
 
                 # We need to get the original function signature, and then call it with the request
-                async with get_render_parameters(self, request) as values:
+                async with get_render_parameters(self, request, arguments) as values:
                     # Some render functions rely on the URL of the page to make different logic
                     # For this we rely on the Referrer header that is sent on the fetch(). Note that this
                     # referrer can be spoofed, so the caller can pick any path and query parameters. Resolving
                     # the render parameters runs the same dependencies as loading that page would, which
-                    # validate that the caller has permission to access the data.
+                    # validate that the caller has permission to access the data of that page.
                     server_data = render_fn(**values)
                     if isawaitable(server_data):
                         server_data = await server_data
@@ -281,6 +300,7 @@ def sideeffect(*args, **kwargs):  # type: ignore
 async def get_render_parameters(
     controller: "ControllerBase",
     request: Request,
+    arguments: dict[str, Any] | None = None,
 ):
     """
     render() components are allowed to have all of the same dependency injections
@@ -295,6 +315,10 @@ async def get_render_parameters(
 
     NOTE: We exclude calls to background tasks, since these are rarely intended for
     automatic calls to the rendering due to side-effects.
+
+    :param arguments: The arguments of the sideeffect that is being called. Where the
+        page has a path or query parameter of the same name, it is resolved for the
+        value of the argument instead of the one in the Referer.
 
     """
     # Create a synthetic request object that we would use to access the core
@@ -334,7 +358,14 @@ async def get_render_parameters(
     # we already know which route should be resolved so we can shortcut having to
     # match non-relevant paths.
     # https://github.com/encode/starlette/blob/5c43dde0ec0917673bb280bcd7ab0c37b78061b7/starlette/routing.py#L544
-    render_url, child_scope = _resolve_render_route(controller, view_request.scope)
+    render_url, route, child_scope = _resolve_render_route(
+        controller, view_request.scope
+    )
+    if route is not None and child_scope is not None and arguments:
+        # The caller picks the Referer. A guard like `require_member(org_id)` that
+        # only saw `/orgs/1/settings` there would pass for a member of org 1, while
+        # the sideeffect was called with `org_id=2`.
+        child_scope = _apply_arguments(view_request, route, child_scope, arguments)
     if child_scope is not None:
         view_request.scope = {
             # Make sure we're populating the path params with some values
@@ -367,10 +398,10 @@ async def get_render_parameters(
 def _resolve_render_route(
     controller: "ControllerBase",
     scope: Scope,
-) -> tuple[str | None, Scope | None]:
+) -> tuple[str | None, BaseRoute | None, Scope | None]:
     """
-    Determine the URL template and matched route scope (including path_params) that
-    should be used to resolve the controller's render() for the given request scope.
+    Determine the URL template, the route and its matched scope (including path_params)
+    that should be used to resolve the controller's render() for the given request scope.
 
     """
     definition = controller._definition
@@ -383,20 +414,20 @@ def _resolve_render_route(
         # route are available to the layout. Mirror that here by finding the page nested
         # under this layout that matches the referring URL.
         for page_definition in _iter_child_pages(definition):
-            child_scope = _match_render_router(page_definition, scope)
+            route, child_scope = _match_render_router(page_definition, scope)
             if child_scope is not None:
-                return page_definition.controller.url, child_scope
-        return None, None
+                return page_definition.controller.url, route, child_scope
+        return None, None, None
 
     if not definition.route or definition.route.render_router is None:
-        return controller.url, None
+        return controller.url, None, None
 
-    child_scope = _match_render_router(definition, scope)
+    route, child_scope = _match_render_router(definition, scope)
     if child_scope is None:
         raise RuntimeError(
             f"Render route {controller.url} did not match request path {scope.get('path')}"
         )
-    return controller.url, child_scope
+    return controller.url, route, child_scope
 
 
 def _iter_child_pages(
@@ -414,17 +445,127 @@ def _iter_child_pages(
 def _match_render_router(
     definition: "ControllerDefinition",
     scope: Scope,
-) -> Scope | None:
+) -> tuple[BaseRoute | None, Scope | None]:
     """
-    Return the child scope (including path_params) if the given page's render route
-    fully matches the request scope, otherwise None.
+    Return the route and its child scope (including path_params) if the given page's
+    render route fully matches the request scope, otherwise None.
 
     """
     if not definition.route or definition.route.render_router is None:
-        return None
+        return None, None
 
     for route in definition.route.render_router.routes:
         match, child_scope = route.matches(scope)
         if match == Match.FULL:
-            return child_scope
+            return route, child_scope
+    return None, None
+
+
+def _get_argument_names(func: Callable) -> list[str]:
+    """
+    The parameters of a sideeffect that its caller provides a value for, as opposed
+    to the ones that are injected.
+
+    """
+    annotations = get_parameter_annotations(func)
+    return [
+        name
+        for index, (name, parameter) in enumerate(
+            get_signature(func).parameters.items()
+        )
+        # Skip self
+        if index > 0
+        and name != "request"
+        and not is_dependency(parameter, annotations[name])
+    ]
+
+
+def _apply_arguments(
+    view_request: Request,
+    route: BaseRoute,
+    child_scope: Scope,
+    arguments: dict[str, Any],
+) -> Scope:
+    """
+    Point the request for the page at the values that the sideeffect was called with,
+    for every path and query parameter of the page that shares its name with an
+    argument. Returns the scope of the page route for the new path.
+
+    """
+    values = {
+        name: text
+        for name, value in arguments.items()
+        if (text := _as_url_values(value)) is not None
+    }
+    scope = view_request.scope
+
+    query = parse_qsl(scope["query_string"].decode(), keep_blank_values=True)
+    shared = {name for name, _ in query} & values.keys()
+    if shared:
+        pairs = [(name, value) for name, value in query if name not in shared]
+        pairs += [(name, value) for name in shared for value in values[name]]
+        scope["query_string"] = urlencode(pairs).encode()
+
+    path_params = child_scope.get("path_params", {})
+    replaced = {
+        # A path parameter holds one value
+        name: values[name][-1]
+        for name in path_params
+        if name in values and values[name]
+    }
+    if not replaced or not isinstance(route, Route):
+        return child_scope
+
+    # The path that routes match against leaves out the prefix of an app that is
+    # mounted below the root
+    root_path = scope.get("root_path", "")
+    route_path = scope["path"]
+    if root_path and route_path.startswith(root_path):
+        route_path = route_path[len(root_path) :]
+    try:
+        new_route_path, _ = replace_params(
+            route.path_format, route.param_convertors, {**path_params, **replaced}
+        )
+    except (AssertionError, ValueError):
+        # A value that can't be part of this page's URL, like one with a slash
+        new_route_path = None
+
+    if new_route_path is not None and new_route_path != route_path:
+        new_path = scope["path"].removesuffix(route_path) + new_route_path
+        scope["path"] = new_path
+        scope["raw_path"] = quote(new_path).encode()
+        match, child_scope = route.matches(scope)
+        if match != Match.FULL:
+            new_route_path = None
+
+    if new_route_path is None:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail=(
+                "The arguments of this action don't match a page that it can"
+                f" reload: {', '.join(sorted(replaced))}"
+            ),
+        )
+    return child_scope
+
+
+def _as_url_values(value: Any) -> list[str] | None:
+    """
+    An argument as it would be written in a URL, or None for the ones that can't be,
+    like the model of a request body.
+
+    """
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = [_as_url_values(item) for item in value]
+        if any(item is None or len(item) != 1 for item in items):
+            return None
+        return [item[0] for item in items if item]
+    if isinstance(value, Enum):
+        return _as_url_values(value.value)
+    if isinstance(value, bool):
+        return ["true" if value else "false"]
+    if isinstance(value, (datetime, date, time)):
+        return [value.isoformat()]
+    if isinstance(value, (str, int, float, Decimal, UUID)):
+        return [str(value)]
     return None
