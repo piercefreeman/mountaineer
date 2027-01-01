@@ -8,12 +8,11 @@ from os import environ
 from pathlib import Path
 from random import uniform
 from shutil import copytree, ignore_patterns
-from subprocess import Popen
+from subprocess import Popen, run
 from time import sleep, time
 
 import httpx
 import pytest
-import toml
 
 from mountaineer.__tests__.fixtures import get_fixture_path
 from mountaineer.cli import handle_build
@@ -33,18 +32,6 @@ def tmp_ci_webapp(tmp_path: Path):
         mutable_package,
         ignore=ignore_patterns("node_modules", ".venv", ".mypy_cache", "__pycache__"),
     )
-
-    pyproject_path = mutable_package / "pyproject.toml"
-    base_package_path = (get_fixture_path("") / "../../../").resolve()
-
-    with open(pyproject_path, "r") as file:
-        content = toml.load(file)
-
-    # Point uv to the absolute path of the local Mountaineer package.
-    content["tool"]["uv"]["sources"]["mountaineer"]["path"] = str(base_package_path)
-
-    with open(pyproject_path, "w") as file:
-        toml.dump(content, file)
 
     return mutable_package
 
@@ -189,26 +176,45 @@ async def check_development_frontend(port: int):
 async def test_runserver_with_user_modifications(tmp_ci_webapp: Path):
     port = get_free_port()
 
-    uv_env = {
-        key: value
-        for key, value in environ.items()
-        if not key.startswith("VIRTUAL_ENV")
-    }
+    uv_env = {**environ, "UV_PROJECT_ENVIRONMENT": str(tmp_ci_webapp / ".venv")}
+    uv_env.pop("VIRTUAL_ENV", None)
 
-    # Sync the packages at the new path before starting the fixture app.
-    return_code = Popen(["uv", "sync"], cwd=tmp_ci_webapp, env=uv_env).wait()
-    assert return_code == 0
+    # The lockfile's relative path to Mountaineer is only valid in the checkout.
+    # Install its locked dependencies, then the editable copy that we'll modify.
+    run(
+        ["uv", "sync", "--locked", "--no-install-project"],
+        cwd=get_fixture_path("ci_webapp"),
+        env=uv_env,
+        check=True,
+    )
+    run(
+        ["uv", "pip", "install", "--no-deps", "-e", "."],
+        cwd=tmp_ci_webapp,
+        env=uv_env,
+        check=True,
+    )
 
-    return_code = Popen(
-        ["npm", "install"], cwd=tmp_ci_webapp / "ci_webapp" / "views", env=uv_env
-    ).wait()
-    assert return_code == 0
+    run(
+        ["npm", "install"],
+        cwd=tmp_ci_webapp / "ci_webapp" / "views",
+        env=uv_env,
+        check=True,
+    )
 
     # The project's runserver command delegates to the native development server.
     stdout_path = tmp_ci_webapp.parent / "runserver.stdout"
     with stdout_path.open("w") as stdout:
         server_process = Popen(
-            ["uv", "run", "runserver", "--host", "0.0.0.0", "--port", str(port)],
+            [
+                "uv",
+                "run",
+                "--no-sync",
+                "runserver",
+                "--host",
+                "0.0.0.0",
+                "--port",
+                str(port),
+            ],
             cwd=tmp_ci_webapp,
             env=uv_env,
             stdout=stdout,
