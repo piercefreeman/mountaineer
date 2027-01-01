@@ -1,7 +1,8 @@
 from pathlib import Path
+from secrets import token_urlsafe
 
 from jinja2 import Template
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from create_mountaineer_app.enums import EditorType, PackageManager
 
@@ -15,7 +16,9 @@ class ProjectMetadata(BaseModel):
     editor_config: EditorType | None
     project_path: Path
 
-    postgres_password: str = "mysecretpassword"
+    # Unique to each generated project. It's written to the project's .env, which
+    # git ignores and docker compose reads.
+    postgres_password: str = Field(default_factory=lambda: token_urlsafe(32))
     postgres_port: int = 5432
 
     create_stub_files: bool
