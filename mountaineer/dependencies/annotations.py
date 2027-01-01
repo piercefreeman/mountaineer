@@ -1,5 +1,5 @@
 import sys
-from inspect import Parameter, Signature, getclosurevars, signature
+from inspect import Parameter, Signature, getclosurevars, isclass, signature
 from typing import Any, Callable, ForwardRef, get_type_hints
 
 from mountaineer_di.annotations import _dependency_marker, _type_hint_target
@@ -51,8 +51,49 @@ def get_parameter_annotations(func: Callable[..., Any]) -> dict[str, Any]:
     return annotations
 
 
+def get_return_annotation(func: Callable[..., Any]) -> Any:
+    """
+    The evaluated return annotation of a callable, or the annotation as it was
+    declared if it can't be evaluated.
+
+    """
+    annotation = get_signature(func).return_annotation
+    if not isinstance(annotation, str):
+        return annotation
+    return _evaluate(annotation, _namespaces(_type_hint_target(func)))
+
+
+def get_resolved_signature(func: Callable[..., Any]) -> Signature:
+    """
+    The signature of a callable with its annotations evaluated, for a wrapper
+    that can't be traced back to the module that the callable was defined in.
+
+    """
+    annotations = get_parameter_annotations(func)
+    sig = get_signature(func)
+    return sig.replace(
+        parameters=[
+            parameter.replace(annotation=annotations[name])
+            for name, parameter in sig.parameters.items()
+        ],
+        return_annotation=get_return_annotation(func),
+    )
+
+
 def is_unresolved(annotation: Any) -> bool:
     return isinstance(annotation, (str, ForwardRef))
+
+
+def is_subclass(annotation: Any, kind: type | tuple[type, ...]) -> bool:
+    """
+    Whether an annotation is a class of the given kind. Before Python 3.11 a generic
+    like `list[str]` passes for a class, while issubclass() refuses it.
+
+    """
+    try:
+        return isclass(annotation) and issubclass(annotation, kind)
+    except TypeError:
+        return False
 
 
 def is_dependency(parameter: Parameter, annotation: Any) -> bool:

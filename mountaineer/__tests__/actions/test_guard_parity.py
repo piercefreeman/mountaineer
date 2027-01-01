@@ -231,7 +231,11 @@ class StreamController(ControllerBase):
     response = client.post(url, params={"start": 4}, headers={"cookie": "role=admin"})
     assert response.status_code == 200, response.text
     assert '"value": 4' in response.text
-    assert client.post(url, params={"start": "x"}).status_code == 422
+    # As in FastAPI, the guard comes before the report of an invalid parameter
+    assert client.post(url, params={"start": "x"}).status_code == 403
+    response = client.post(url, params={"start": "x"}, headers={"cookie": "role=admin"})
+    assert response.status_code == 422
+    assert calls == [4]
 
 
 ORG_KEYS = {1: "key-1", 2: "key-2"}

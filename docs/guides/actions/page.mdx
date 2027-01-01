@@ -211,6 +211,8 @@ When defining your action functions themselves in your controller, we support ty
 - Pydantic models for JSON payloads
 - Dependency injection via `fastapi.Depends`
 
+Mountaineer runs these dependencies itself, for actions and for the `render()` of pages and layouts alike, so a dependency behaves the same wherever you declare it. FastAPI still parses, validates and documents the parameters that a dependency reads from the request, and everything you know from FastAPI applies: `Security` scopes, `app.dependency_overrides`, cleanup after a `yield`, and the `Response` and `BackgroundTasks` that a dependency asks for. Dependencies that aren't `async` run in the threadpool.
+
 We also support both sync and async functions. Sync functions will be spawned into a thread pool by default - which processes them in parallel but can tax system resources with GIL locking. Where possible, use async functions with libraries that support await constructs.
 
 A common sideeffect pattern might look like this:
