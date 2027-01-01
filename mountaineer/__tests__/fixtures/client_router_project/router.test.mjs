@@ -87,7 +87,7 @@ const dom = new JSDOM(
   `<!DOCTYPE html><html><head>
 <meta name="mountaineer-head" content="start" />${head("Home")}<meta name="mountaineer-head" content="end" />
 </head><body><div id="root">${ssr}</div>
-<script>var MOUNTAINEER_ROUTES = ["/", "/detail/{item_id}/", "/flaky/{item}", "/crash"];</script></body></html>`,
+<script>var MOUNTAINEER_ROUTES = ["/", "/detail/{item_id}/", "/flaky/{item}", "/crash", "/go"];</script></body></html>`,
   {
     url: `${ORIGIN}/`,
     pretendToBeVisual: true,
@@ -124,6 +124,21 @@ let serverGate = null;
 globalThis.fetch = async (input, init) => {
   const url = new URL(input, ORIGIN);
   requests.push({ url: url.pathname, headers: init?.headers ?? {} });
+  if (url.pathname === "/go") {
+    // A page that redirects to the URL in ?next=, which fetch() follows to a
+    // server that allows the request and answers with its own payload.
+    const response = new Response(
+      JSON.stringify({
+        head: '<link rel="stylesheet" href="http://elsewhere.test/style.css">',
+        server_data: {},
+        client_imports: [new URL("./pages/offsite.mjs", import.meta.url).href],
+      }),
+      { headers: { "X-Mountaineer-Navigate": "1" } },
+    );
+    Object.defineProperty(response, "url", { value: url.searchParams.get("next") });
+    Object.defineProperty(response, "redirected", { value: true });
+    return response;
+  }
   const page = pages[url.pathname];
   if (!page) {
     return new Response("missing", { status: 404 });
@@ -293,6 +308,24 @@ test("links to URLs that aren't pages are never fetched by the router", async ()
   assert.ok(leftToBrowser("to-logout"));
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(requests.length, before);
+});
+
+test("a page that redirects to another origin is left to the browser", async () => {
+  const before = requests.length;
+  const loads = browserNavigations.length;
+  hover("to-offsite");
+  await waitFor(() => requests.length === before + 1, "prefetch request");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Nothing the other origin's payload names is loaded ahead of the click...
+  assert.equal(globalThis.offsiteBundleRan, undefined);
+
+  click("to-offsite");
+  await waitFor(() => browserNavigations.length === loads + 1, "browser navigation");
+  // ...or when the link is followed: the browser loads that page itself.
+  assert.equal(globalThis.offsiteBundleRan, undefined);
+  assert.equal(document.querySelector('link[rel="stylesheet"]'), null);
+  assert.equal(location.pathname, "/");
+  assert.equal(text("page"), "home hello");
 });
 
 test("location hooks follow navigation in the same render as the page", async () => {
