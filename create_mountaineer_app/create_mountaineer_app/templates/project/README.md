@@ -67,3 +67,43 @@ docker compose up -d --build
 ```
 
 Use `Dockerfile.local` for local iteration and `Dockerfile` for the production image.
+
+{% if use_github_actions %}
+## GitHub Actions CI
+
+[CI](.github/workflows/ci.yml) runs on pull requests, pushes to `main`, and manual dispatches.
+It checks lint and formatting with Ruff, runs ty, builds the frontend, bootstraps a disposable
+Postgres 18 database, and runs pytest. The workflow supplies its own test credentials.
+
+Commit `{{ project_name }}/views/package-lock.json`{% if package_manager == "uv" %} and `uv.lock`{% endif %} so CI can install the same dependencies.
+If npm was unavailable during setup, run `npm install --prefix {{ project_name }}/views` first.
+{% endif %}
+{% if use_kamal %}
+## Kamal deployment
+
+Use [kamal-py](https://github.com/piercefreeman/kamal-py) from your workstation.
+The deployment uses a single Linux server, HTTPS via kamal-proxy, GHCR, and a Postgres 18
+accessory with persistent storage on the server. The proxy checks `/up` on port 80.
+
+1. Install Docker with Buildx and run `uv tool install kamal-py`.
+2. Point a domain at the server, allow HTTP and HTTPS, and verify SSH access.
+   In [deploy.yml](infrastructure/kamal/app/deploy.yml), replace every `app.example.com`,
+   set the SSH user and builder URL if you don't use root, and match the builder architecture to the server.
+3. Replace `your-org` and `your-username` with the lowercase GHCR namespace and registry user.
+   Create the local secrets file with `install -m 600 infrastructure/secrets.example .env.production`.
+   Set `DOCKER_REGISTRY_TOKEN` to a token with package read and write access and choose a strong,
+   unique `POSTGRES_PASSWORD`. Git and Docker ignore this file.
+4. Commit the project, including `{{ project_name }}/views/package-lock.json`{% if package_manager == "uv" %} and `uv.lock`{% endif %}.
+   Kamal tags the image with the Git revision and builds from the working tree.
+
+```bash
+./infrastructure/deploy.sh --dry-run setup
+./infrastructure/deploy.sh setup
+{% if create_stub_files %}# Once, on an empty database, create the starter tables and seed example rows.
+./infrastructure/deploy.sh app exec --primary --reuse createdb
+{% endif %}```
+
+For subsequent releases, run `./infrastructure/deploy.sh`. Apply reviewed migrations with
+`./infrastructure/deploy.sh app exec --primary --reuse migrate apply`.
+Use `./infrastructure/deploy.sh app logs` to inspect logs.
+{% endif %}

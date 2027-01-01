@@ -210,6 +210,10 @@ def test_valid_permutations(
             secho(errors.decode("utf-8"), fg="red")
         raise ValueError("Failed to build project.")
 
+    # A fresh project should already have a runnable pytest suite.
+    test_process = environment.run_command(["pytest"], metadata.project_path)
+    assert test_process.wait() == 0
+
     # Now launch the server in the background
     process = environment.run_command(
         ["mountaineer-dev", "--port", str(webhost_port)], metadata.project_path
@@ -244,6 +248,9 @@ def test_valid_permutations(
             assert "Explore the generated Mountaineer app" in response.text
         else:
             assert response.status_code == 404
+
+        response = get(f"http://localhost:{webhost_port}/up")
+        assert response.status_code == 200
 
         response = get(f"http://localhost:{webhost_port}/not_found")
         assert not response.ok

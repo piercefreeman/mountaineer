@@ -104,6 +104,12 @@ def main(output_path: str | None, mountaineer_dev_path: str | None):
     input_use_tailwind = questionary.confirm(
         "Use Tailwind CSS? [Yes]", default=True
     ).unsafe_ask()
+    input_use_kamal = questionary.confirm(
+        "Set up Kamal deployment? [Yes]", default=True
+    ).unsafe_ask()
+    input_use_github_actions = questionary.confirm(
+        "Set up GitHub Actions CI? [Yes]", default=True
+    ).unsafe_ask()
     input_editor_config = questionary.rawselect(
         "Add editor configuration? [vscode]",
         choices=["vscode", "vim", "zed", "no"],
@@ -119,6 +125,8 @@ def main(output_path: str | None, mountaineer_dev_path: str | None):
         author_email=input_author_email,
         package_manager=package_manager,
         use_tailwind=input_use_tailwind,
+        use_kamal=input_use_kamal,
+        use_github_actions=input_use_github_actions,
         editor_config=(
             EditorType.from_name(input_editor_config)
             if input_editor_config != "no"
