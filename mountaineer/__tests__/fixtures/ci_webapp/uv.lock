@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.10"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -132,7 +132,7 @@ name = "exceptiongroup"
 version = "1.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions", marker = "python_full_version < '3.11'" },
+    { name = "typing-extensions" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/50/79/66800aadf48771f6b62f7eb014e352e5d06856655206165d775e675a02c9/exceptiongroup-1.3.1.tar.gz", hash = "sha256:8b412432c6055b0b7d14c310000ae93352ed6754f70fa8f7c34141f91c4e3219", size = 30371, upload-time = "2025-11-21T23:01:54.787Z" }
 wheels = [
@@ -362,7 +362,7 @@ requires-dist = [
     { name = "click", specifier = ">=8.1.7,<9.0.0" },
     { name = "fastapi", specifier = ">=0.114.1,<1.0.0" },
     { name = "inflection", specifier = ">=0.5.1,<1.0.0" },
-    { name = "mountaineer-di", specifier = ">=0.3.0,<1.0.0" },
+    { name = "mountaineer-di", specifier = ">=0.3.2,<1.0.0" },
     { name = "mountaineer-exceptions", specifier = ">=0.1.1" },
     { name = "packaging", specifier = ">=23.2" },
     { name = "pydantic", specifier = ">=2.5.3,<3.0.0" },
@@ -376,6 +376,7 @@ dev = [
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "httpx2", specifier = ">=2.3.0" },
     { name = "maturin", specifier = ">=1.0,<2.0" },
+    { name = "playwright", specifier = ">=1.66.0" },
     { name = "pyinstrument", specifier = ">=5.0.1" },
     { name = "pytest", specifier = ">=9.0.3" },
     { name = "pytest-asyncio", specifier = ">=0.25.3" },
@@ -392,14 +393,14 @@ dev = [
 
 [[package]]
 name = "mountaineer-di"
-version = "0.3.0"
+version = "0.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5a/9f/4220d35915f063ff284243cf33406a4f6b1f7f1c2e9edb8158edb890e113/mountaineer_di-0.3.0.tar.gz", hash = "sha256:b0e95cff4b9e3d0afd9063c7508b9a13aad447b6d158a740fc85afd99d159147", size = 46421, upload-time = "2026-08-31T22:35:40.831Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/64/80/1c155d4fed18f789d7949963697d8e493d3fc1dff6c95532c988ccbe323f/mountaineer_di-0.3.2.tar.gz", hash = "sha256:1e39858d27d4899d8cc372ca03d81590978a91428ac7e65e8087a74eb0a78819", size = 49312, upload-time = "2027-01-01T13:38:42.869Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f0/56/7ced07ef849899bd1c89e8bf2ed9cc269e04e877a988a934d0d73ec9fdf6/mountaineer_di-0.3.0-py3-none-any.whl", hash = "sha256:42481ab3a62dcd6082a983214b7ed7d957a17914ed2297d519a3369fa32ef2a4", size = 12624, upload-time = "2026-08-31T22:35:39.527Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/7c/e7e2d0b087722df396454f77a6acade6abebbb24f5f77d3bda0b41f1c711/mountaineer_di-0.3.2-py3-none-any.whl", hash = "sha256:75d65faadc14d0302a4bcffde3c028b1d54ea0e03760169aab8c635ce7f19e0a", size = 14581, upload-time = "2027-01-01T13:38:41.64Z" },
 ]
 
 [[package]]
