@@ -44,12 +44,20 @@ def crop_function_for_return_keys(
     these keys, which saves compute for other non-required functions.
 
     The only statements that are removed are plain variable assignments (and `if` blocks
-    made up of them) whose values don't feed into the requested keys. We assume the
-    right-hand side of such an assignment has no side effects that the rest of the function
-    relies on. Everything else is kept as written, together with the variables that it reads:
-    raise, assert, try, with, loops, bare function calls, attribute and item assignments, etc.
-    This guarantees that logic which stops the function early (like permission checks) runs
-    the same as in the original.
+    made up of them) that don't feed into the requested keys, and that either:
+        - Calculate the value of other keys, and nothing else. Their variable is placed
+            as-is (or within an f-string or a list/dict literal) into the return statement
+            and isn't read anywhere else: `b = expensive()` for `return {"a": a, "b": b}`.
+        - Can't do anything besides binding a variable, like `b = 0`.
+
+    Everything else is kept as written, together with the variables that it reads: raise,
+    assert, try, with, loops, bare function calls, attribute and item assignments, etc. So
+    are assignments like `user = require_admin(request)`, even if `user` is never read or
+    only used to derive other keys (`return {"a": a, "name": user.name}`), because we
+    can't tell from the outside whether a call is a permission check.
+
+    The one thing that's skipped is the calculation of the other keys themselves, along with
+    any check that is made inside of that same expression.
 
     Known limitations, which raise a FunctionCropException:
         - Only one "return" statement is supported, as the last statement of the function.
@@ -69,13 +77,18 @@ def crop_function_for_return_keys(
         func.__func__ if inspect.ismethod(func) else func,
     )
 
-    isolated_namespace = function.__globals__.copy()
+    # The source that we rebuild is the one of the innermost function, so that's also the
+    # one whose module it needs. A decorator can be defined in another.
+    unwrapped_function = cast(FunctionType, inspect.unwrap(function))
+
+    # Use the actual module globals where we can, instead of a copy. The cropped function
+    # outlives this call and has to see later changes to module level variables.
+    namespace = unwrapped_function.__globals__
     if locals:
-        isolated_namespace.update(locals)
+        namespace = {**namespace, **locals}
 
     # The cropped function is rebuilt at the module level, so it loses access to
     # any enclosing function scopes of the original
-    unwrapped_function = inspect.unwrap(function)
     missing_closure_vars = [
         name
         for name in getattr(unwrapped_function, "__code__").co_freevars
@@ -98,7 +111,7 @@ def crop_function_for_return_keys(
 
     known_pydantic_models = [
         model_name
-        for model_name, model in isolated_namespace.items()
+        for model_name, model in namespace.items()
         if inspect.isclass(model) and issubclass(model, BaseModel)
     ]
 
@@ -117,12 +130,16 @@ def crop_function_for_return_keys(
     needed_vars: set[str] = set()
     for key in keys:
         needed_vars |= get_referenced_names(return_values[key])
-    needed_vars = resolve_needed_vars(body, needed_vars)
+    output_vars = get_output_only_vars(
+        function_def,
+        [value for key, value in return_values.items() if key not in keys],
+    )
+    needed_vars = resolve_needed_vars(body, needed_vars, output_vars)
 
     LOGGER.debug(f"Variables needed to crop {function.__name__}: {needed_vars}")
 
     function_def.body = [
-        *reduce_statements(body, needed_vars),
+        *reduce_statements(body, needed_vars, output_vars),
         ast.Return(
             value=ast.Dict(
                 keys=[ast.Constant(value=key) for key in keys],
@@ -132,16 +149,18 @@ def crop_function_for_return_keys(
     ]
 
     # Fix line numbers and compile
+    # Separate locals, so the definition doesn't replace the original in its module
+    definitions: dict[str, Any] = {}
     try:
         optimized_tree = ast.fix_missing_locations(tree)
         code = compile(optimized_tree, filename="<ast>", mode="exec")
-        exec(code, isolated_namespace)
+        exec(code, namespace, definitions)
     except Exception as e:
         raise FunctionCropException(
             f"the cropped function couldn't be rebuilt ({type(e).__name__}: {e})"
         ) from e
 
-    return isolated_namespace[function.__name__]
+    return definitions[function_def.name]
 
 
 def iter_function_scope(node: ast.AST) -> Iterator[ast.AST]:
@@ -262,36 +281,105 @@ def is_variable_target(target: ast.expr) -> bool:
     return False
 
 
-def is_removable(stmt: ast.stmt, needed_vars: set[str]) -> bool:
+def iter_output_names(node: ast.expr) -> Iterator[ast.Name]:
     """
-    Whether a statement can be dropped without changing the requested values. This is
-    intentionally an allowlist: statements that we don't explicitly know to be safe
-    are always kept.
+    The variables that are placed into an output value without calculating anything
+    from them: `b`, `f"Hello {b}"` or `[b, c]`, but not `b.name` or `str(b)`.
+
+    """
+    if isinstance(node, ast.Name):
+        yield node
+    elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        for element in node.elts:
+            yield from iter_output_names(element)
+    elif isinstance(node, ast.Dict):
+        for value in node.values:
+            yield from iter_output_names(value)
+    elif isinstance(node, ast.JoinedStr):
+        for value in node.values:
+            if isinstance(value, ast.FormattedValue):
+                yield from iter_output_names(value.value)
+
+
+def get_output_only_vars(
+    function_def: ast.FunctionDef | ast.AsyncFunctionDef,
+    skipped_values: list[ast.expr],
+) -> set[str]:
+    """
+    Variables that only exist to hold (part of) one of the skipped return values. A
+    variable that's read in any other place doesn't count, since the statement that
+    assigns it might also be there for what it checks.
+
+    """
+    output_names = [
+        name for value in skipped_values for name in iter_output_names(value)
+    ]
+    output_nodes = {id(name) for name in output_names}
+    read_elsewhere = {
+        node.id
+        for node in ast.walk(function_def)
+        if isinstance(node, ast.Name)
+        and not isinstance(node.ctx, ast.Store)
+        and id(node) not in output_nodes
+    }
+    return {name.id for name in output_names} - read_elsewhere
+
+
+def is_inert(node: ast.expr | None) -> bool:
+    """
+    Whether evaluating this expression can't run any other code, and so can't raise an
+    exception that is meant to stop the function.
+
+    """
+    if node is None or isinstance(node, (ast.Constant, ast.Name)):
+        return True
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return all(is_inert(element) for element in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(
+            isinstance(key, ast.Constant) and is_inert(value)
+            for key, value in zip(node.keys, node.values)
+        )
+    return False
+
+
+def is_removable(stmt: ast.stmt, needed_vars: set[str], output_vars: set[str]) -> bool:
+    """
+    Whether a statement can be dropped without changing the requested values, or whether
+    the function gets to return them at all. This is intentionally an allowlist:
+    statements that we don't explicitly know to be safe are always kept.
 
     """
     if isinstance(stmt, ast.Pass):
         return True
 
-    if isinstance(stmt, ast.Assign):
-        return all(
-            is_variable_target(target) for target in stmt.targets
-        ) and not get_assigned_names(stmt).intersection(needed_vars)
-
-    if isinstance(stmt, ast.AnnAssign):
-        return is_variable_target(stmt.target) and not get_assigned_names(
-            stmt
-        ).intersection(needed_vars)
+    if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+        # Includes variables that are bound within the value by the walrus operator
+        assigned_names = get_assigned_names(stmt)
+        if not all(is_variable_target(target) for target in targets):
+            return False
+        if assigned_names & needed_vars:
+            return False
+        if assigned_names and assigned_names <= output_vars:
+            return True
+        # Unpacking calls into the value, so that's never inert
+        return is_inert(stmt.value) and all(
+            isinstance(target, ast.Name) for target in targets
+        )
 
     if isinstance(stmt, ast.If):
-        # The condition itself can bind variables through the walrus operator
-        return not get_assigned_names(stmt.test).intersection(needed_vars) and all(
-            is_removable(child, needed_vars) for child in stmt.body + stmt.orelse
+        return is_inert(stmt.test) and all(
+            is_removable(child, needed_vars, output_vars)
+            for child in stmt.body + stmt.orelse
         )
 
     return False
 
 
-def resolve_needed_vars(body: list[ast.stmt], needed_vars: set[str]) -> set[str]:
+def resolve_needed_vars(
+    body: list[ast.stmt], needed_vars: set[str], output_vars: set[str]
+) -> set[str]:
     """
     Expand the needed variables with everything that is referenced by the statements
     that we keep. Keeping more statements can in turn make more variables needed, so
@@ -302,7 +390,7 @@ def resolve_needed_vars(body: list[ast.stmt], needed_vars: set[str]) -> set[str]
 
     def collect(stmts: list[ast.stmt]):
         for stmt in stmts:
-            if is_removable(stmt, needed_vars):
+            if is_removable(stmt, needed_vars, output_vars):
                 continue
             if isinstance(stmt, ast.If):
                 needed_vars.update(get_referenced_names(stmt.test))
@@ -318,7 +406,9 @@ def resolve_needed_vars(body: list[ast.stmt], needed_vars: set[str]) -> set[str]
             return needed_vars
 
 
-def reduce_statements(stmts: list[ast.stmt], needed_vars: set[str]) -> list[ast.stmt]:
+def reduce_statements(
+    stmts: list[ast.stmt], needed_vars: set[str], output_vars: set[str]
+) -> list[ast.stmt]:
     """
     Drop the removable statements. Only `if` blocks are reduced from the inside, every
     other kept statement stays exactly as it was written.
@@ -326,12 +416,12 @@ def reduce_statements(stmts: list[ast.stmt], needed_vars: set[str]) -> list[ast.
     """
     reduced: list[ast.stmt] = []
     for stmt in stmts:
-        if is_removable(stmt, needed_vars):
+        if is_removable(stmt, needed_vars, output_vars):
             continue
         if isinstance(stmt, ast.If):
             # An if block needs a body, even when only its else branch is kept
-            reduced_body = reduce_statements(stmt.body, needed_vars)
+            reduced_body = reduce_statements(stmt.body, needed_vars, output_vars)
             stmt.body = reduced_body if reduced_body else [ast.Pass()]
-            stmt.orelse = reduce_statements(stmt.orelse, needed_vars)
+            stmt.orelse = reduce_statements(stmt.orelse, needed_vars, output_vars)
         reduced.append(stmt)
     return reduced

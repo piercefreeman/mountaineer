@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from inspect import Parameter, signature
+from inspect import Parameter, signature, unwrap
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Callable, Type, get_args, get_origin
 
@@ -332,8 +332,8 @@ class AppGraph:
         if not reference_controller.route or not target_controller.route:
             return
 
-        reference_signature = signature(reference_controller.route.view_route)
-        target_signature = signature(target_controller.route.view_route)
+        reference_signature = _resolved_signature(reference_controller)
+        target_signature = _resolved_signature(target_controller)
 
         reference_parameters = reference_signature.parameters.values()
         target_parameters = list(target_signature.parameters.values())
@@ -389,6 +389,37 @@ class AppGraph:
         )
 
         return target_controller
+
+
+def _resolved_signature(definition: ControllerDefinition):
+    """
+    Signature of the controller's view route, with the annotations that are written as
+    strings (like all of them are with `from __future__ import annotations`) evaluated in
+    the module of the controller. Once merged into the signature of another controller
+    they'd be looked up in the wrong module, and a dependency declared through Annotated
+    wouldn't be recognized as one.
+
+    """
+    assert definition.route
+    view_signature = signature(definition.route.view_route)
+    namespace = getattr(unwrap(definition.controller.render), "__globals__", {})
+
+    def resolve(parameter: Parameter):
+        if not isinstance(parameter.annotation, str):
+            return parameter
+        try:
+            annotation = eval(parameter.annotation, namespace)
+        except Exception:
+            # Typically a type that's only imported for type checking. Leave it
+            # for FastAPI to deal with.
+            return parameter
+        return parameter.replace(annotation=annotation)
+
+    return view_signature.replace(
+        parameters=[
+            resolve(parameter) for parameter in view_signature.parameters.values()
+        ]
+    )
 
 
 def _annotation_markers(parameter: Parameter):

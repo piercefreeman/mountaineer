@@ -246,6 +246,35 @@ In general you can implement layout controllers just like you do for pages. But 
 
 It's also worth noting that layout controllers will resolve their dependencies in the same scope as the page controllers. So if you need database access within your layout, you'll receive the same underlying transaction as the page controller. This makes dependency injection a powerful way to save on resources, but be careful to not treat them as isolated objects.
 
+### Permission Checks in Layouts
+
+A layout's `render()` runs when a page is loaded inside of that layout. It doesn't run again when a sideeffect refreshes the data of the page. Where you put a permission check therefore determines what it protects:
+
+| Check | Page load | Page `@sideeffect` | Page `@passthrough` |
+| --- | --- | --- | --- |
+| Dependency of the layout's `render()` | Yes | Yes | No |
+| Body of the layout's `render()` | Yes | **No** | No |
+| Dependency of the page's `render()` | Yes | Yes | No |
+| Dependency of the action itself | No | Yes | Yes |
+
+If a check in the layout should also cover the sideeffects of the pages within it, write it as a dependency:
+
+```python
+class AdminLayoutController(LayoutControllerBase):
+    view_path = "/app/admin/layout.tsx"
+
+    async def render(
+        self,
+        # Runs for page loads and for the sideeffects of every page in this layout
+        user: User = Depends(require_admin),
+    ) -> AdminLayoutRender:
+        # Only runs for page loads. Raising an exception here doesn't stop a
+        # sideeffect from returning the data of the page.
+        ...
+```
+
+Any layout check only applies for as long as the page lives inside of that layout. If you move the page somewhere else, its data is no longer covered. For sensitive data, add the dependency to the page's own `render()` as well, and to any passthrough that needs it.
+
 ## Typescript Configuration
 
 If you want to customize how Mountaineer builds your view files into raw client-side javascript, add a `tsconfig.json` file. The Typescript website includes a [full list](https://www.typescriptlang.org/tsconfig) of the available options here. A good place to start is:

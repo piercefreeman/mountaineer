@@ -47,6 +47,10 @@ def increment_count(self) -> CustomDataModel:
 
 Keyword arguments can be chained as you expect to customize the sideeffect behavior.
 
+!!! warning
+
+    A sideeffect resolves the dependencies of the page's `render()` and of every layout above it, so a `Depends(require_admin)` on any of them also guards the sideeffect. It doesn't run the `render()` body of those layouts, so checks that you write there are skipped. See [Permission Checks in Layouts](/guides/views#permission-checks-in-layouts).
+
 You call the sideeffect from the client through the serverState variable:
 
 ```typescript
@@ -73,7 +77,11 @@ Passing a `reload` filter to `sideeffect` prevents this redundant data from bein
 
 When this flag is set to `True`, Mountaineer will inspect the AST ([Abstract Syntax Tree](https://en.wikipedia.org/wiki/Abstract_syntax_tree)) of your render function. It creates a new synthetic render function that only does the computation required to calculate the `reload` parameters. If some intensive compute isn't required for your sideeffect, it will be ignored.
 
-The only code that is left out is plain variable assignments (and `if` blocks made up of them) that don't feed into the `reload` parameters. Everything else in your render function runs exactly as written: `raise`, `assert`, `try`, `with`, loops, and plain function calls are always kept, along with the variables they read. A permission check at the top of `render()` therefore behaves the same for the sideeffect as it does for the page.
+The only code that is left out is the assignments (and `if` blocks made up of them) that calculate the value of a field you're not reloading, like `b = calculate_primes(1000000)` below. To qualify, the variable has to go straight into the returned model, as `value_b=b` or `value_b=f"World {b}"`, and can't be read anywhere else. Everything else in your render function runs exactly as written: `raise`, `assert`, `try`, `with`, loops, and function calls are kept, along with the variables they read.
+
+A permission check in a statement of its own, like `user = require_admin(request)`, therefore behaves the same for the sideeffect as it does for the page. That's also the case if `user` is only used for fields that you're not reloading, like `name=user.name`. Don't bury a check inside the calculation of a field (`orders = load_orders(require_admin(request))`) or return its result directly (`user_id=require_user_id(request)`), since that calculation is skipped as a whole.
+
+If an expensive query is still executed for a field that you don't reload, assign its final value before the return statement: `count = len(await load_orders())` and `count=count`, instead of `orders = await load_orders()` and `count=len(orders)`.
 
 Some render functions can't be cropped with that guarantee, for instance ones with more than one `return`, ones whose return doesn't spell out the reloaded fields as keyword arguments, or ones that use the zero-argument `super()`. In these cases Mountaineer logs a warning the first time the sideeffect is called and runs your full `render()` instead. The response is the same; you just don't get the speedup.
 

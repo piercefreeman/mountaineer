@@ -33,7 +33,7 @@ from mountaineer.actions.fields import (
 )
 from mountaineer.controller_layout import LayoutControllerBase
 from mountaineer.cropper import FunctionCropException, crop_function_for_return_keys
-from mountaineer.dependencies import get_function_dependencies
+from mountaineer.dependencies.page import get_page_dependencies
 from mountaineer.exceptions import APIException
 from mountaineer.logging import LOGGER
 from mountaineer.render import FieldClassDefinition
@@ -45,6 +45,9 @@ if TYPE_CHECKING:
 P = ParamSpec("P")
 R = TypeVar("R", bound=BaseModel | JSONResponse | None)
 C = TypeVar("C")
+
+# Scope values that describe the endpoint of the action, not the page that called it
+ACTION_ROUTING_SCOPE = {"endpoint", "path_params", "route", "router"}
 
 
 @overload
@@ -131,8 +134,9 @@ def sideeffect(*args, **kwargs):  # type: ignore
         If True, will attempt to only execute the logic in render() that is required to calculate your
         `reload` parameters. Other logic will be short-circuited. If your render function has significant computation for other
         properties this can be a significant performance improvement. However, it is experimental and may not work in all cases.
-        Logic that can stop render() early (raise, assert, try, with, loops, plain function calls) is always kept. If render()
-        can't be cropped safely we log a warning and run the full render() instead.
+        Logic that can stop render() early (raise, assert, try, with, loops, function calls) is kept, except for the
+        statements that calculate nothing but the value of a field you're not reloading. If render() can't be cropped safely
+        we log a warning and run the full render() instead.
 
     :type experimental_render_reload: bool
 
@@ -209,6 +213,12 @@ def sideeffect(*args, **kwargs):  # type: ignore
                 if function_needs_request:
                     func_kwargs["request"] = request
 
+                # Refuse the requests that can't load the page before the sideeffect
+                # changes any state. These values are dropped again, since the ones that
+                # we pass to render() have to reflect the changes of the sideeffect.
+                async with get_render_parameters(self, request):
+                    pass
+
                 passthrough_values = func(self, *func_args, **func_kwargs)
 
                 # If the original function is async, we now have an awaitable task
@@ -219,8 +229,9 @@ def sideeffect(*args, **kwargs):  # type: ignore
                 async with get_render_parameters(self, request) as values:
                     # Some render functions rely on the URL of the page to make different logic
                     # For this we rely on the Referrer header that is sent on the fetch(). Note that this
-                    # referrer can be spoofed, so it assumes that the endpoint also internally validates
-                    # the caller has correct permissions to access the data.
+                    # referrer can be spoofed, so the caller can pick any path and query parameters. Resolving
+                    # the render parameters runs the same dependencies as loading that page would, which
+                    # validate that the caller has permission to access the data.
                     server_data = render_fn(**values)
                     if isawaitable(server_data):
                         server_data = await server_data
@@ -277,6 +288,11 @@ async def get_render_parameters(
     the same way that FastAPI/Starlette do, so we're able to pretend as if a new request
     is coming into the view endpoint.
 
+    This includes the dependencies of every layout above the controller. A layout's
+    `Depends(require_admin)` guards the page on a regular page load, so it has to guard
+    the data of that page here as well. Only the values that the controller's own
+    render() accepts are returned.
+
     NOTE: We exclude calls to background tasks, since these are rarely intended for
     automatic calls to the rendering due to side-effects.
 
@@ -290,22 +306,22 @@ async def get_render_parameters(
     parsed_path = urlparse(referer or controller.url)
     view_request = Request(
         {
-            "type": request.scope["type"],
+            # Keep everything that the server and middlewares know about the caller (session,
+            # user, state, root path, etc.), since guards can depend on any of it. Only
+            # leave out what routing the action itself has added.
+            **{
+                key: value
+                for key, value in request.scope.items()
+                if key not in ACTION_ROUTING_SCOPE
+            },
             # ASGI servers percent-decode the path before it reaches the application, so
             # do the same for the one that we lift out of the referer
             "path": unquote(parsed_path.path),
+            "raw_path": parsed_path.path.encode(),
             "query_string": parsed_path.query.encode(),
-            "headers": request.headers.raw,
-            "http_version": request.scope["http_version"],
             "method": "GET",
-            "scheme": request.scope["scheme"],
-            "client": request.scope["client"],
-            "server": request.scope["server"],
         }
     )
-
-    if (session := request.scope.get("session", None)) is not None:
-        view_request.scope["session"] = session
 
     if not controller._definition:
         raise RuntimeError(
@@ -328,13 +344,20 @@ async def get_render_parameters(
             **child_scope,
         }
 
+    # The signature of the view route merges the parameters of render() with those of all
+    # the layouts above it. This is what FastAPI resolves for a regular page load.
+    route = controller._definition.route
+    render_names = signature(controller.render).parameters.keys()
+
     try:
-        async with get_function_dependencies(
-            callable=controller.render,
+        async with get_page_dependencies(
+            callable=route.view_route if route else controller.render,
             url=render_url,
             request=view_request,
         ) as values:
-            yield values
+            yield {
+                name: value for name, value in values.items() if name in render_names
+            }
     except RuntimeError as e:
         raise RuntimeError(
             f"Error occurred while resolving dependencies for render(): {controller}: {e}"
