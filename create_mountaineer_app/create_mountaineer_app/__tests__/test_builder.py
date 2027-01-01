@@ -1,5 +1,6 @@
 import subprocess
 import sys
+from html import escape
 from itertools import product
 from os import environ
 from pathlib import Path
@@ -27,7 +28,8 @@ from create_mountaineer_app.builder import (
 from create_mountaineer_app.enums import PackageManager
 from create_mountaineer_app.generation import EditorType, ProjectMetadata
 from create_mountaineer_app.io import get_free_port
-from create_mountaineer_app.templates import get_template_path
+
+MOUNTAINEER_ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.fixture(scope="session")
@@ -38,13 +40,10 @@ def mountaineer_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
     # Create a temporary directory for the wheel
     wheel_dir = tmp_path_factory.mktemp("wheel")
 
-    # Get the main mountaineer package path
-    main_mountaineer_path = get_template_path("../../../").resolve()
-
     # Build the wheel using maturin
     subprocess.run(
         ["uv", "run", "maturin", "build", "--out", str(wheel_dir)],
-        cwd=main_mountaineer_path,
+        cwd=MOUNTAINEER_ROOT,
         check=True,
     )
 
@@ -54,6 +53,27 @@ def mountaineer_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
         raise ValueError("No wheel file was built")
 
     return wheel_files[0]
+
+
+@pytest.fixture(scope="session")
+def mountaineer_wheel_links(tmp_path_factory: pytest.TempPathFactory) -> str:
+    # A new release can be downloadable before every PyPI index lists it.
+    # Offer the locked wheels as additional candidates to both installers.
+    lock = toml_loads((MOUNTAINEER_ROOT / "uv.lock").read_text())
+    anchors = []
+    for package in lock["package"]:
+        if not package["name"].startswith("mountaineer-"):
+            continue
+        for wheel in package["wheels"]:
+            url = wheel["url"]
+            digest = wheel["hash"].replace(":", "=", 1)
+            anchors.append(
+                f'<a href="{escape(url)}#{digest}">{escape(Path(url).name)}</a>'
+            )
+
+    links = tmp_path_factory.mktemp("dependencies") / "wheels.html"
+    links.write_text("\n".join(anchors))
+    return links.as_uri()
 
 
 @pytest.mark.parametrize(
@@ -143,12 +163,12 @@ def test_valid_permutations(
     editor_config: EditorType | None,
     create_stub_files: bool,
     mountaineer_wheel: Path,
+    mountaineer_wheel_links: str,
 ):
     """
     Test that we can create a project with all valid permutations of options.
     """
     new_project_dir = Path(tmpdir) / "my_project"
-    main_mountaineer_path = Path(__file__).parent.parent.parent.parent
 
     # Find an available port for postgres and the webserver
     postgres_port = get_free_port()
@@ -167,8 +187,21 @@ def test_valid_permutations(
         # Stub, not used in template generation since we also have
         # the mountaineer_dev_path
         mountaineer_min_version="0.1.0",
-        mountaineer_dev_path=main_mountaineer_path,
+        mountaineer_dev_path=MOUNTAINEER_ROOT,
     )
+
+    # Scope installer configuration to this generated project.
+    if package_manager == PackageManager.UV:
+        new_project_dir.mkdir()
+        (new_project_dir / "uv.toml").write_text(
+            f'find-links = ["{mountaineer_wheel_links}"]\n'
+        )
+    else:
+        venv = new_project_dir / "venv"
+        venv.mkdir(parents=True)
+        (venv / "pip.conf").write_text(
+            f"[global]\nfind-links = {mountaineer_wheel_links}\n"
+        )
 
     build_project(metadata, mountaineer_wheel=mountaineer_wheel)
 
