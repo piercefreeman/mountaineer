@@ -14,11 +14,18 @@ export async function fetchPage(url, signal) {
     credentials: "same-origin",
     signal,
   });
-  if (!response.ok || response.headers.get(NAVIGATION_HEADER) !== "1") {
+  const finalUrl = new URL(response.url || url, location.href);
+  if (
+    !response.ok ||
+    // A redirect can leave the app, and the server it lands on can allow the
+    // request and answer with a payload of its own. A payload names scripts to
+    // import and head tags to insert, so only this origin's is ever read.
+    finalUrl.origin !== location.origin ||
+    response.headers.get(NAVIGATION_HEADER) !== "1"
+  ) {
     return { fallback: response.url || url };
   }
   const payload = await response.json();
-  const finalUrl = new URL(response.url || url, location.href);
   // fetch() drops the fragment, so carry it over unless a redirect moved us.
   const requested = new URL(url, location.href);
   if (!response.redirected) finalUrl.hash = requested.hash;
